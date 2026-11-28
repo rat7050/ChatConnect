@@ -52,3 +52,11 @@ Never commit real credentials. TURN configuration is used by the retained call h
 - Use a persistent disk for the SQLite database and encryption key, and run a single app instance.
 - Use a reverse proxy for TLS and set `HOST=0.0.0.0` plus the platform-provided `PORT`.
 - The current browser calling interface is not available; `calling.py` still requires its media dependencies for standalone use.
+
+### Vercel with Neon
+
+Import this repository into Vercel and deploy with the default Python/Flask settings; Vercel detects `app.py` and reads dependencies from `requirements.txt`. Static assets are in `public/static` so Vercel can serve them directly.
+
+Connect a Neon Postgres database to the Vercel project and make sure it provides `DATABASE_URL` in the Production environment. Add `CHATCONNECT_ENCRYPTION_KEY` as a Vercel secret containing exactly 64 hexadecimal characters (generate one with `python -c "import secrets; print(secrets.token_hex(32))"`). The app refuses to start on Vercel without both settings rather than silently using temporary storage. The database stores accounts, sessions, conversations, and messages; passwords remain scrypt-hashed. Keep the encryption key backed up and unchanged or encrypted messages and files cannot be decrypted.
+
+The existing local SQLite database is not imported automatically. Existing local accounts and data will not appear in Neon unless they are deliberately migrated. Vercel's request-body limits may also be lower than the app's 50 MB attachment limit.

@@ -4,12 +4,20 @@ import hmac
 import io
 import os
 
+# Vercel deployments require persistent database and encryption-key settings.
+if os.environ.get("VERCEL"):
+    if not os.environ.get("DATABASE_URL"):
+        raise RuntimeError("Connect Neon and set DATABASE_URL before deploying to Vercel.")
+    if not os.environ.get("CHATCONNECT_ENCRYPTION_KEY"):
+        raise RuntimeError("Set CHATCONNECT_ENCRYPTION_KEY before deploying to Vercel.")
+
 from flask import Flask, jsonify, render_template, request, send_file
 
+import crypto
 import database as db
 import messaging
 
-app = Flask(__name__, template_folder="templates", static_folder="static")
+app = Flask(__name__, template_folder="templates", static_folder="public/static")
 app.config["MAX_CONTENT_LENGTH"] = messaging.MAX_FILE_BYTES + 1024 * 1024
 SESSION_COOKIE = "chatconnect_session"
 CSRF_HEADER = "X-CSRF-Token"
@@ -18,6 +26,8 @@ STICKERS = [{"id": key, "emoji": value[0], "label": value[1]}
 QUICK_EMOJI = ["😀", "😂", "🥹", "😊", "😍", "😘", "🤔", "😭", "👍", "🙏", "🔥", "❤️"]
 
 db.init_db()
+if os.environ.get("VERCEL"):
+    crypto.master_key()
 messaging.cleanup_stale_presence()
 
 

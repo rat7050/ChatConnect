@@ -1,4 +1,4 @@
-"""calling.py - call signaling (SQLite), media relay (in memory) and network settings.
+"""calling.py - call signaling (database), media relay (in memory) and network settings.
 
 How a call works (simple version):
   1. Caller starts a call      -> a row in the `calls` table with status 'ringing'.
@@ -201,7 +201,7 @@ def network_quality(call_id, user_id, use_video, quality):
     return "Weak", "🔴"
 
 
-# ---------------------------------------------------------------- call signaling (SQLite)
+# ---------------------------------------------------------------- call signaling
 def _expire_stale(conn):
     now = time.time()
     conn.execute(

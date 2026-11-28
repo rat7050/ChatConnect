@@ -1,4 +1,4 @@
-"""database.py - everything that touches SQLite is set up here.
+"""SQLite locally, or persistent PostgreSQL when DATABASE_URL is configured.
 
 Tables:
   users          - accounts (unique ID, hashed password)
@@ -19,8 +19,13 @@ import sqlite3
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from typing import Any, cast
+
+import psycopg
+from psycopg.rows import dict_row
 
 DB_PATH = os.environ.get("CHATCONNECT_DB", "chatconnect.db")
+DATABASE_URL = os.environ.get("DATABASE_URL")
 SESSION_HOURS = 12
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
 DB_SCHEMA_VERSION = 4
@@ -96,6 +101,47 @@ CREATE TABLE IF NOT EXISTS calls (
 """
 
 
+class _PostgresConnection:
+    def __init__(self, connection):
+        self._connection = connection
+
+    def execute(self, statement, params=()):
+        if isinstance(params, dict):
+            statement = re.sub(r":([A-Za-z_][A-Za-z0-9_]*)", r"%(\1)s", statement)
+        else:
+            statement = statement.replace("?", "%s")
+        return self._connection.execute(statement, params)
+
+
+def _connect_postgres():
+    if not DATABASE_URL:
+        raise RuntimeError("DATABASE_URL is required for PostgreSQL.")
+    connection = cast(
+        psycopg.Connection[dict[str, Any]],
+        psycopg.connect(
+            DATABASE_URL,
+            connect_timeout=10,
+            prepare_threshold=None,
+        ),
+    )
+    connection.row_factory = dict_row
+    return connection
+
+
+_POSTGRES_SCHEMA = (
+    SCHEMA.replace(
+        "username      TEXT NOT NULL UNIQUE COLLATE NOCASE,",
+        "username      TEXT NOT NULL,",
+    )
+    .replace("file_data   BLOB,", "file_data   BYTEA,")
+    .replace(" REAL", " DOUBLE PRECISION")
+    .replace(
+        "id          INTEGER PRIMARY KEY AUTOINCREMENT,",
+        "id          BIGSERIAL PRIMARY KEY,",
+    )
+)
+
+
 def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -103,20 +149,59 @@ def now_iso():
 @contextmanager
 def get_conn():
     """Open a connection, commit on success, roll back on error, always close."""
-    conn = sqlite3.connect(DB_PATH, timeout=10)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")  # needed so reactions are deleted with messages
+    if DATABASE_URL:
+        raw_conn = _connect_postgres()
+        conn = _PostgresConnection(raw_conn)
+    else:
+        if os.environ.get("VERCEL"):
+            raise RuntimeError("Set DATABASE_URL to a persistent PostgreSQL database on Vercel.")
+        raw_conn = sqlite3.connect(DB_PATH, timeout=10)
+        raw_conn.row_factory = sqlite3.Row
+        raw_conn.execute("PRAGMA foreign_keys = ON")
+        conn = raw_conn
     try:
         yield conn
-        conn.commit()
+        raw_conn.commit()
     except Exception:
-        conn.rollback()
+        raw_conn.rollback()
         raise
     finally:
-        conn.close()
+        raw_conn.close()
 
 
 def init_db():
+    if DATABASE_URL:
+        statements = [
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_data BYTEA",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS theme TEXT NOT NULL DEFAULT 'light'",
+            "ALTER TABLE messages ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'text'",
+            "ALTER TABLE messages ADD COLUMN IF NOT EXISTS file_name TEXT",
+            "ALTER TABLE messages ADD COLUMN IF NOT EXISTS file_mime TEXT",
+            "ALTER TABLE messages ADD COLUMN IF NOT EXISTS file_size INTEGER",
+            "ALTER TABLE messages ADD COLUMN IF NOT EXISTS file_data BYTEA",
+            "ALTER TABLE messages ADD COLUMN IF NOT EXISTS viewed_at TEXT",
+            "ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_id TEXT",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users (LOWER(username))",
+        ]
+        raw_conn = _connect_postgres()
+        conn = _PostgresConnection(raw_conn)
+        try:
+            for statement in _POSTGRES_SCHEMA.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
+            for statement in statements:
+                conn.execute(statement)
+            raw_conn.commit()
+        except Exception:
+            raw_conn.rollback()
+            raise
+        finally:
+            raw_conn.close()
+        return
+
+    if os.environ.get("VERCEL"):
+        raise RuntimeError("Set DATABASE_URL to a persistent PostgreSQL database on Vercel.")
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.execute("PRAGMA journal_mode = WAL")  # safer with several users at once
     conn.executescript(SCHEMA)
@@ -136,13 +221,14 @@ def init_db():
         if name not in have_usr:
             conn.execute(f"ALTER TABLE users ADD COLUMN {name} {ddl}")
     conn.execute(
-        "INSERT OR IGNORE INTO conversations (user_id, peer_id, created_at, last_activity) "
+        "INSERT INTO conversations (user_id, peer_id, created_at, last_activity) "
         "SELECT user_id, peer_id, MIN(activity), MAX(activity) FROM ("
         "SELECT sender_id AS user_id, receiver_id AS peer_id, created_at AS activity FROM messages "
         "UNION ALL SELECT receiver_id, sender_id, created_at FROM messages "
         "UNION ALL SELECT sender_id, receiver_id, read_at FROM read_receipts "
         "UNION ALL SELECT receiver_id, sender_id, read_at FROM read_receipts"
-        ") WHERE user_id != peer_id GROUP BY user_id, peer_id"
+        ") WHERE user_id != peer_id GROUP BY user_id, peer_id "
+        "ON CONFLICT(user_id, peer_id) DO NOTHING"
     )
     conn.commit()
     conn.close()
@@ -171,7 +257,7 @@ def create_user(username, password, display_name=None):
                 "VALUES (?,?,?,?,?,?)",
                 (str(uuid.uuid4()), username, _hash(password, salt).hex(), salt.hex(), now_iso(), display_name),
             )
-    except sqlite3.IntegrityError:
+    except (sqlite3.IntegrityError, psycopg.errors.UniqueViolation):
         return False, "That username is already taken."
     return True, "Account created."
 
@@ -179,7 +265,10 @@ def create_user(username, password, display_name=None):
 def authenticate(username, password):
     """Return {'id','username'} if the password is right, otherwise None."""
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM users WHERE username = ?", ((username or "").strip(),)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM users WHERE LOWER(username) = LOWER(?)",
+            ((username or "").strip(),),
+        ).fetchone()
     if row is None:
         _hash(password or "", b"\x00" * 16)  # same work, so timing does not reveal if the user exists
         return None

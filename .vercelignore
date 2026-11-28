@@ -1,0 +1,14 @@
+.venv/
+venv/
+.vercel/
+__pycache__/
+*.py[cod]
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.key
+*.key.*
+.env
+.env.*
+.streamlit/

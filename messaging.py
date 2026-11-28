@@ -15,6 +15,7 @@ import os
 import re
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import crypto
 import emoji as emoji_lib
@@ -154,8 +155,8 @@ def _remember_conversation(conn, user_id, peer_id, activity=None):
     for owner_id, other_id in ((user_id, peer_id), (peer_id, user_id)):
         if activity is None:
             conn.execute(
-                "INSERT OR IGNORE INTO conversations (user_id, peer_id, created_at, last_activity) "
-                "VALUES (?,?,?,?)",
+                "INSERT INTO conversations (user_id, peer_id, created_at, last_activity) "
+                "VALUES (?,?,?,?) ON CONFLICT(user_id, peer_id) DO NOTHING",
                 (owner_id, other_id, timestamp, timestamp),
             )
         else:
@@ -274,7 +275,7 @@ def open_conversation(user_id, peer_id):
             "OR (r.sender_id = m.receiver_id AND r.receiver_id = m.sender_id)) "
             "WHERE (m.sender_id = :me AND m.receiver_id = :peer) "
             "OR (m.sender_id = :peer AND m.receiver_id = :me) "
-            "ORDER BY m.created_at, m.rowid",
+            "ORDER BY m.created_at, m.id",
             {"me": user_id, "peer": peer_id},
         ).fetchall()
     result = []
@@ -383,7 +384,7 @@ def list_contacts(user_id, search=""):
     if search:
         like = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         source = "FROM users u LEFT JOIN conversations c ON c.user_id = :me AND c.peer_id = u.id "
-        where = "u.id != :me AND u.username LIKE :q ESCAPE '\\'"
+        where = "u.id != :me AND LOWER(u.username) LIKE LOWER(:q) ESCAPE '\\'"
         params = {"me": user_id, "q": like}
     else:
         source = "FROM conversations c JOIN users u ON u.id = c.peer_id "
@@ -400,17 +401,17 @@ def list_contacts(user_id, search=""):
             " (SELECT m2.body FROM messages m2 "
             "  WHERE (m2.sender_id = u.id AND m2.receiver_id = :me) "
             "     OR (m2.sender_id = :me AND m2.receiver_id = u.id) "
-            "  ORDER BY m2.created_at DESC, m2.rowid DESC LIMIT 1) AS last_body, "
+            "  ORDER BY m2.created_at DESC, m2.id DESC LIMIT 1) AS last_body, "
             " (SELECT m2.kind FROM messages m2 "
             "  WHERE (m2.sender_id = u.id AND m2.receiver_id = :me) "
             "     OR (m2.sender_id = :me AND m2.receiver_id = u.id) "
-            "  ORDER BY m2.created_at DESC, m2.rowid DESC LIMIT 1) AS last_kind, "
+            "  ORDER BY m2.created_at DESC, m2.id DESC LIMIT 1) AS last_kind, "
             " (SELECT m2.sender_id FROM messages m2 "
             "  WHERE (m2.sender_id = u.id AND m2.receiver_id = :me) "
             "     OR (m2.sender_id = :me AND m2.receiver_id = u.id) "
-            "  ORDER BY m2.created_at DESC, m2.rowid DESC LIMIT 1) AS last_sender "
+            "  ORDER BY m2.created_at DESC, m2.id DESC LIMIT 1) AS last_sender "
             + source + "WHERE " + where
-            + " ORDER BY c.last_activity DESC NULLS LAST, unread DESC, u.username COLLATE NOCASE LIMIT 50",
+            + " ORDER BY c.last_activity DESC NULLS LAST, unread DESC, LOWER(u.username) LIMIT 50",
             params,
         ).fetchall()
 
@@ -458,7 +459,8 @@ def cleanup_stale_presence():
 def get_read_receipt(sender_id, receiver_id):
     """(how many of my messages were read and already deleted, time of the last one)."""
     with get_conn() as conn:
-        conn.execute("DELETE FROM read_receipts WHERE read_at < datetime('now', '-1 day')")
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
+        conn.execute("DELETE FROM read_receipts WHERE read_at < ?", (cutoff,))
         row = conn.execute(
             "SELECT COUNT(*) AS n, MAX(read_at) AS last FROM read_receipts WHERE sender_id = ? AND receiver_id = ?",
             (sender_id, receiver_id),

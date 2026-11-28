@@ -2,13 +2,12 @@
 
 Architecture
 ------------
-* One 32-byte master key is generated once and stored in KEYFILE
-  (next to the database).  Anyone with the file can read messages,
-  so protect the server accordingly.
+* Production loads a stable key from CHATCONNECT_ENCRYPTION_KEY; local runs
+  create a key in KEYFILE. Anyone with the database and key can read messages.
 * Per-conversation sub-keys are derived with HKDF so that leaking one
   conversation key does not expose others.
-* Every encrypted payload is:  nonce (12 B) || ciphertext+tag
-  stored as raw bytes in the SQLite BLOB / TEXT column.
+* Every encrypted payload is: nonce (12 B) || ciphertext+tag, stored as
+  raw bytes in the database.
 * Sticker IDs are plain ASCII — they are NOT encrypted (they carry no
   user content).  File names and MIME types are also left unencrypted
   so the server can serve the right Content-Type; only the body text
@@ -35,7 +34,20 @@ _KEY_LEN   = 32   # bytes — AES-256
 
 # ─────────────────────────────────────────── master key
 def _load_or_create_key() -> bytes:
-    """Return the 32-byte master key, creating it on first run."""
+    """Return the configured master key, creating a local key file if needed."""
+    configured_key = os.environ.get("CHATCONNECT_ENCRYPTION_KEY")
+    if configured_key is not None:
+        if len(configured_key) != _KEY_LEN * 2:
+            raise RuntimeError("CHATCONNECT_ENCRYPTION_KEY must be 64 hexadecimal characters.")
+        try:
+            key = bytes.fromhex(configured_key)
+        except ValueError as exc:
+            raise RuntimeError("CHATCONNECT_ENCRYPTION_KEY must be 64 hexadecimal characters.") from exc
+        if len(key) != _KEY_LEN:
+            raise RuntimeError("CHATCONNECT_ENCRYPTION_KEY must be 64 hexadecimal characters.")
+        return key
+    if os.environ.get("VERCEL"):
+        raise RuntimeError("Set CHATCONNECT_ENCRYPTION_KEY to a persistent 64-character hexadecimal key on Vercel.")
     if os.path.exists(KEYFILE):
         data = open(KEYFILE, "rb").read()
         if len(data) == _KEY_LEN:
