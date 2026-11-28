@@ -313,14 +313,17 @@ def send_message(peer_id):
         return jsonify({"sent": 1, "errors": []})
     text = data.get("text", "")
     sent = 0
+    text_sent = False
     errors = []
     if text.strip():
         ok, error = messaging.send_message(user["id"], peer_id, text, reply_to_id=reply_to_id)
         if ok:
             sent += 1
+            text_sent = True
         else:
             errors.append(error)
-    for upload in request.files.getlist("files"):
+    failed_file_indexes = []
+    for file_index, upload in enumerate(request.files.getlist("files")):
         if not upload.filename:
             continue
         payload = upload.read(messaging.MAX_FILE_BYTES + 1)
@@ -331,9 +334,15 @@ def send_message(peer_id):
             sent += 1
         else:
             errors.append(f"{upload.filename}: {error}")
+            failed_file_indexes.append(file_index)
     if not sent and not errors:
         return _json_error("Write a message or attach a file.")
-    return jsonify({"sent": sent, "errors": errors}), (400 if not sent else 200)
+    return jsonify({
+        "sent": sent,
+        "errors": errors,
+        "text_sent": text_sent,
+        "failed_file_indexes": failed_file_indexes,
+    }), (400 if not sent else 200)
 
 
 @app.get("/api/files/<message_id>")

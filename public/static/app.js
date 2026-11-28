@@ -8,6 +8,7 @@
   const chatScreen = document.getElementById("chat-screen");
   const messageArea = document.getElementById("message-area");
   const input = document.getElementById("message-input");
+  const sendButton = document.querySelector(".send-button");
   const contextBar = document.getElementById("composer-context");
   const emojiPanel = document.getElementById("emoji-panel");
   const toastNode = document.getElementById("toast");
@@ -23,6 +24,8 @@
   let searchTimer;
   let toastTimer;
   let emojiTab = "emoji";
+  let sendingMessage = false;
+  let conversationRefreshVersion = 0;
 
   const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -248,12 +251,15 @@
   async function refreshConversation(scroll = false) {
     if (!activePeer) return;
     const currentId = activePeer.id;
+    const refreshVersion = ++conversationRefreshVersion;
     try {
       const result = await api(`/api/conversations/${encodeURIComponent(currentId)}/open`, { method: "POST" });
-      if (activePeer?.id === currentId) renderMessages(result.messages, scroll);
-      await loadContacts();
+      if (activePeer?.id === currentId && refreshVersion === conversationRefreshVersion) {
+        renderMessages(result.messages, scroll);
+        await loadContacts();
+      }
     } catch (error) {
-      toast(error.message);
+      if (activePeer?.id === currentId && refreshVersion === conversationRefreshVersion) toast(error.message);
     }
   }
 
@@ -333,25 +339,38 @@
 
   async function submitMessage(event) {
     event.preventDefault();
-    if (!activePeer) return;
+    if (!activePeer || sendingMessage) return;
+    const peerId = activePeer.id;
     const text = input.value.trim();
     if (!text && !pendingFiles.length) return;
+    const submittedFiles = [...pendingFiles];
+    const submittedReplyId = replyTo?.id;
     const payload = new FormData();
     if (text) payload.append("text", text);
-    if (replyTo) payload.append("reply_to_id", replyTo.id);
-    pendingFiles.forEach((file) => payload.append("files", file));
+    if (submittedReplyId) payload.append("reply_to_id", submittedReplyId);
+    submittedFiles.forEach((file) => payload.append("files", file));
+    sendingMessage = true;
+    sendButton.disabled = true;
     try {
-      const result = await api(`/api/conversations/${encodeURIComponent(activePeer.id)}/messages`, { method: "POST", body: payload });
-      input.value = "";
-      input.style.height = "36px";
-      pendingFiles = [];
-      renderAttachments();
-      closeReply();
+      const result = await api(`/api/conversations/${encodeURIComponent(peerId)}/messages`, { method: "POST", body: payload });
+      if (activePeer?.id === peerId) {
+        if (result.text_sent && input.value.trim() === text) {
+          input.value = "";
+          input.style.height = "36px";
+        }
+        const failedFiles = new Set((result.failed_file_indexes || []).map((index) => submittedFiles[index]));
+        pendingFiles = pendingFiles.filter((file) => !submittedFiles.includes(file) || failedFiles.has(file));
+        renderAttachments();
+        if (!result.errors?.length && replyTo?.id === submittedReplyId) closeReply();
+      }
       if (result.errors?.length) toast(result.errors.join(" · "));
-      await refreshConversation(true);
+      if (activePeer?.id === peerId) await refreshConversation(true);
     } catch (error) {
       toast(error.message);
-      await refreshConversation();
+      if (activePeer?.id === peerId) await refreshConversation();
+    } finally {
+      sendingMessage = false;
+      sendButton.disabled = false;
     }
   }
 

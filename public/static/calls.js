@@ -10,10 +10,13 @@
   const muteButton = document.getElementById("call-mute");
   const cameraButton = document.getElementById("call-camera");
   const endButton = document.getElementById("call-end");
+  const toastNode = document.getElementById("toast");
   const remoteAudio = new Audio();
   remoteAudio.autoplay = true;
   let session = null;
   let polling = false;
+  let lastPollError = "";
+  let pollErrorToastTimer;
 
   async function api(url, options = {}) {
     const headers = new Headers(options.headers || {});
@@ -238,10 +241,12 @@
   async function acceptIncoming() {
     if (!session || session.direction !== "callee") return;
     const current = session;
+    let mediaReady = false;
     acceptButton.disabled = true;
     setStatus("Requesting microphone and camera permission…");
     try {
       const localStream = await requestMedia(current.kind);
+      mediaReady = true;
       if (session !== current) {
         localStream.getTracks().forEach((track) => track.stop());
         return;
@@ -270,11 +275,16 @@
       setStatus("Connecting…");
       await sendCandidateQueue();
     } catch (error) {
-      setStatus(error.message);
-      if (current.id) {
-        await api(`/api/calls/${encodeURIComponent(current.id)}/end`, { method: "POST" }).catch(() => {});
+      if (session !== current) return;
+      if (!mediaReady) {
+        acceptButton.disabled = false;
+        setStatus(`${error.message} Allow access, then try answering again.`);
+        return;
       }
-      clearSession();
+      if (current.id) {
+        void api(`/api/calls/${encodeURIComponent(current.id)}/end`, { method: "POST" }).catch(() => {});
+      }
+      showTerminalCall(error.message);
     }
   }
 
@@ -354,8 +364,16 @@
         const result = await api("/api/calls/current");
         await handleCall(result.call);
       }
+      lastPollError = "";
     } catch (error) {
       if (session) setStatus(error.message);
+      else if (error.message !== lastPollError) {
+        lastPollError = error.message;
+        toastNode.textContent = `Incoming call check failed: ${error.message}`;
+        toastNode.classList.add("show");
+        clearTimeout(pollErrorToastTimer);
+        pollErrorToastTimer = setTimeout(() => toastNode.classList.remove("show"), 2800);
+      }
     } finally {
       polling = false;
     }
@@ -387,6 +405,12 @@
       credentials: "same-origin",
       headers: { "X-CSRF-Token": config.csrf },
     }).catch(() => {});
+  });
+  window.addEventListener("focus", () => {
+    void pollCall();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) void pollCall();
   });
   window.setInterval(() => {
     void pollCall();
