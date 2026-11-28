@@ -4,9 +4,9 @@ Tables:
   users          - accounts (unique ID, hashed password)
   sessions       - server-side login sessions
   conversations  - persistent contacts between users
-  messages       - text, stickers and files (deleted after the receiver viewed them and both users left the chat)
+  messages       - text, stickers and files (viewed messages are deleted when either user leaves the chat)
   reactions      - emoji reactions (deleted automatically with their message)
-  presence       - which chat each user has open (decides when messages may be deleted)
+  presence       - which chat each user has open (also supports stale-presence cleanup)
   read_receipts  - tiny "message was read" notes WITHOUT any message text
   calls          - call signaling (ringing / active / ended ...)
 """
@@ -92,6 +92,10 @@ CREATE TABLE IF NOT EXISTS calls (
     callee_id   TEXT NOT NULL REFERENCES users(id),
     kind        TEXT NOT NULL,
     status      TEXT NOT NULL,
+    offer       TEXT,
+    answer      TEXT,
+    caller_candidates TEXT NOT NULL DEFAULT '[]',
+    callee_candidates TEXT NOT NULL DEFAULT '[]',
     created_ts  REAL NOT NULL,
     answered_ts REAL,
     ended_ts    REAL,
@@ -133,6 +137,7 @@ _POSTGRES_SCHEMA = (
         "username      TEXT NOT NULL UNIQUE COLLATE NOCASE,",
         "username      TEXT NOT NULL,",
     )
+    .replace("body        TEXT NOT NULL DEFAULT '',", "body        BYTEA NOT NULL DEFAULT ''::bytea,")
     .replace("file_data   BLOB,", "file_data   BYTEA,")
     .replace(" REAL", " DOUBLE PRECISION")
     .replace(
@@ -182,6 +187,10 @@ def init_db():
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS file_data BYTEA",
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS viewed_at TEXT",
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_id TEXT",
+            "ALTER TABLE calls ADD COLUMN IF NOT EXISTS offer TEXT",
+            "ALTER TABLE calls ADD COLUMN IF NOT EXISTS answer TEXT",
+            "ALTER TABLE calls ADD COLUMN IF NOT EXISTS caller_candidates TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE calls ADD COLUMN IF NOT EXISTS callee_candidates TEXT NOT NULL DEFAULT '[]'",
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users (LOWER(username))",
         ]
         raw_conn = _connect_postgres()
@@ -192,6 +201,23 @@ def init_db():
                     conn.execute(statement)
             for statement in statements:
                 conn.execute(statement)
+            body_column = conn.execute(
+                "SELECT data_type FROM information_schema.columns "
+                "WHERE table_schema = current_schema() "
+                "AND table_name = 'messages' AND column_name = 'body'"
+            ).fetchone()
+            if body_column and body_column["data_type"] == "text":
+                conn.execute("ALTER TABLE messages ALTER COLUMN body DROP DEFAULT")
+                conn.execute(
+                    "ALTER TABLE messages ALTER COLUMN body TYPE BYTEA USING "
+                    "CASE "
+                    "WHEN left(body, 2) = chr(92) || 'x' "
+                    "AND substr(body, 3) ~ '^([0-9A-Fa-f]{2}){28,}$' "
+                    "THEN decode(substr(body, 3), 'hex') "
+                    "ELSE convert_to(body, 'UTF8') "
+                    "END"
+                )
+                conn.execute("ALTER TABLE messages ALTER COLUMN body SET DEFAULT ''::bytea")
             raw_conn.commit()
         except Exception:
             raw_conn.rollback()
@@ -212,6 +238,12 @@ def init_db():
                       ("reply_to_id", "TEXT")]:
         if name not in have_msg:
             conn.execute(f"ALTER TABLE messages ADD COLUMN {name} {ddl}")
+    have_calls = {row[1] for row in conn.execute("PRAGMA table_info(calls)")}
+    for name, ddl in [("offer", "TEXT"), ("answer", "TEXT"),
+                      ("caller_candidates", "TEXT NOT NULL DEFAULT '[]'"),
+                      ("callee_candidates", "TEXT NOT NULL DEFAULT '[]'")]:
+        if name not in have_calls:
+            conn.execute(f"ALTER TABLE calls ADD COLUMN {name} {ddl}")
     # Clear legacy About values; the application no longer stores this field.
     have_usr = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
     if "about" in have_usr:

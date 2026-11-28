@@ -222,6 +222,17 @@ button { color: inherit; }
 .modal-header { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 21px; }
 .eyebrow { color: #8ba095; font-size: 8px; font-weight: 700; letter-spacing: 1px; }
 .modal-header h2 { margin: 4px 0 0; font: 800 19px var(--display); letter-spacing: -.5px; }
+.call-backdrop { position: fixed; z-index: 18; inset: 0; display: grid; place-items: center; padding: 18px; background: #10251caa; }
+.call-dialog { width: min(100%, 560px); padding: 22px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); box-shadow: 0 22px 70px #11251c55; }
+.call-header { display: flex; justify-content: center; text-align: center; }
+.call-header h2 { margin: 5px 0 0; font: 800 20px var(--display); }
+.call-status { min-height: 18px; margin: 12px 0; color: var(--muted); text-align: center; font-size: 12px; }
+.call-video-stage { position: relative; overflow: hidden; aspect-ratio: 16 / 9; border-radius: 12px; background: #10191d; }
+.call-video-stage video:first-child { width: 100%; height: 100%; object-fit: contain; }
+.call-video-stage video:last-child { position: absolute; right: 12px; bottom: 12px; width: min(25%, 150px); aspect-ratio: 4 / 3; border: 1px solid #ffffff70; border-radius: 8px; background: #26363b; object-fit: cover; }
+.call-controls { display: flex; flex-wrap: wrap; justify-content: center; gap: 9px; margin-top: 20px; }
+.call-end { background: #c83d42; color: white; }
+.call-end:hover { background: #a92c32; }
 .profile-photo-row { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
 .profile-avatar { width: 52px; height: 52px; font-size: 18px; }
 .profile-photo-row strong, .theme-switch-row strong { display: block; color: #35473d; font-size: 11px; }

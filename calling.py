@@ -1,14 +1,9 @@
-"""calling.py - call signaling (database), media relay (in memory) and network settings.
+"""WebRTC call signaling (database), legacy media relay helpers, and network settings.
 
-How a call works (simple version):
-  1. Caller starts a call      -> a row in the `calls` table with status 'ringing'.
-  2. Callee's app notices it   -> shows Accept / Reject (visual only, no sound).
-  3. Callee accepts            -> status becomes 'active'.
-  4. A browser WebRTC component connects to this server.
-  5. The server passes each user's audio/video to the other user (RELAY below).
-
-The Flask frontend does not currently wire these media callbacks into a call UI.
+The browser exchanges SDP and ICE candidates through the database-backed signaling
+helpers below. Audio and video travel directly between browsers using WebRTC.
 """
+import json
 import os
 import threading
 import time
@@ -70,7 +65,7 @@ def media_constraints(send_video, quality):
 
 # ---------------------------------------------------------------- media relay
 class CallRelay:
-    """Keeps the newest video frame and a short audio buffer for each user in a call.
+    """Legacy in-memory media relay helpers for the standalone Streamlit interface.
 
     User A's callback stores A's media here; User B's callback reads it, and the other way round.
     Everything lives in this server's memory, so run ONE server instance.
@@ -209,7 +204,8 @@ def _expire_stale(conn):
         (now, now - RING_TIMEOUT),
     )
     stale = conn.execute(
-        "SELECT id FROM calls WHERE status = 'active' AND (caller_seen < ? OR callee_seen < ?)",
+        "SELECT id FROM calls WHERE status = 'active' "
+        "AND (caller_seen IS NULL OR callee_seen IS NULL OR caller_seen < ? OR callee_seen < ?)",
         (now - HEARTBEAT_TIMEOUT, now - HEARTBEAT_TIMEOUT),
     ).fetchall()
     for row in stale:
@@ -217,27 +213,43 @@ def _expire_stale(conn):
         RELAY.clear_call(row["id"])
 
 
-def start_call(caller_id, callee_id, kind):
+def _decode_call(row):
+    if row is None:
+        return None
+    call = dict(row)
+    for field in ("offer", "answer", "caller_candidates", "callee_candidates"):
+        value = call.get(field)
+        if field.endswith("_candidates"):
+            call[field] = json.loads(value or "[]")
+        else:
+            call[field] = json.loads(value) if value else None
+    return call
+
+
+def start_call(caller_id, callee_id, kind, offer):
     import uuid
 
-    if kind not in ("audio", "video") or caller_id == callee_id:
-        return False, "Invalid call."
+    if kind not in ("audio", "video") or caller_id == callee_id or not isinstance(offer, dict):
+        return False, "Invalid call.", None
+    call_id = str(uuid.uuid4())
     with get_conn() as conn:
         _expire_stale(conn)
         if conn.execute("SELECT 1 FROM users WHERE id = ?", (callee_id,)).fetchone() is None:
-            return False, "That user does not exist."
+            return False, "That user does not exist.", None
         busy = conn.execute(
             "SELECT 1 FROM calls WHERE status IN ('ringing','active') "
             "AND (caller_id IN (?,?) OR callee_id IN (?,?))",
             (caller_id, callee_id, caller_id, callee_id),
         ).fetchone()
         if busy:
-            return False, "One of you is already in a call."
+            return False, "One of you is already in a call.", None
         conn.execute(
-            "INSERT INTO calls (id, caller_id, callee_id, kind, status, created_ts) VALUES (?,?,?,?, 'ringing', ?)",
-            (str(uuid.uuid4()), caller_id, callee_id, kind, time.time()),
+            "INSERT INTO calls "
+            "(id, caller_id, callee_id, kind, status, offer, created_ts) "
+            "VALUES (?,?,?,?, 'ringing', ?, ?)",
+            (call_id, caller_id, callee_id, kind, json.dumps(offer), time.time()),
         )
-    return True, ""
+    return True, "", call_id
 
 
 def get_active_call(user_id):
@@ -249,7 +261,7 @@ def get_active_call(user_id):
             "ORDER BY created_ts DESC LIMIT 1",
             (user_id, user_id),
         ).fetchone()
-    return dict(row) if row else None
+    return _decode_call(row)
 
 
 def get_call(call_id, user_id):
@@ -259,36 +271,61 @@ def get_call(call_id, user_id):
         row = conn.execute(
             "SELECT * FROM calls WHERE id = ? AND (caller_id = ? OR callee_id = ?)", (call_id, user_id, user_id)
         ).fetchone()
-    return dict(row) if row else None
+    return _decode_call(row)
 
 
-def accept_call(call_id, user_id):
+def accept_call(call_id, user_id, answer):
     now = time.time()
     with get_conn() as conn:
         cur = conn.execute(
-            "UPDATE calls SET status = 'active', answered_ts = ?, caller_seen = ?, callee_seen = ? "
+            "UPDATE calls SET status = 'active', answer = ?, answered_ts = ?, caller_seen = ?, callee_seen = ? "
             "WHERE id = ? AND callee_id = ? AND status = 'ringing'",
-            (now, now, now, call_id, user_id),
+            (json.dumps(answer), now, now, now, call_id, user_id),
         )
     return cur.rowcount == 1
 
 
+def add_candidate(call_id, user_id, candidate):
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT caller_id, callee_id, status, caller_candidates, callee_candidates "
+            "FROM calls WHERE id = ? AND (caller_id = ? OR callee_id = ?)",
+            (call_id, user_id, user_id),
+        ).fetchone()
+        if row is None or row["status"] not in ("ringing", "active"):
+            return False
+        field = "caller_candidates" if row["caller_id"] == user_id else "callee_candidates"
+        candidates = json.loads(row[field] or "[]")
+        if candidate in candidates:
+            return True
+        if len(candidates) >= 128:
+            return False
+        candidates.append(candidate)
+        conn.execute(
+            f"UPDATE calls SET {field} = ? WHERE id = ?",
+            (json.dumps(candidates), call_id),
+        )
+    return True
+
+
 def reject_call(call_id, user_id):
     with get_conn() as conn:
-        conn.execute(
+        cur = conn.execute(
             "UPDATE calls SET status = 'rejected', ended_ts = ? WHERE id = ? AND callee_id = ? AND status = 'ringing'",
             (time.time(), call_id, user_id),
         )
+    return cur.rowcount == 1
 
 
 def end_call(call_id, user_id):
     with get_conn() as conn:
-        conn.execute(
+        cur = conn.execute(
             "UPDATE calls SET status = 'ended', ended_ts = ? "
             "WHERE id = ? AND (caller_id = ? OR callee_id = ?) AND status IN ('ringing','active')",
             (time.time(), call_id, user_id, user_id),
         )
     RELAY.clear_call(call_id)
+    return cur.rowcount == 1
 
 
 def end_all_calls(user_id):

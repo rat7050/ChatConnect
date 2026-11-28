@@ -483,15 +483,17 @@
     searchWrap.classList.remove("has-value");
     loadContacts();
   });
+  function focusContactSearch() {
+    search.focus();
+    search.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
   document.querySelectorAll("[data-filter]").forEach((button) => button.addEventListener("click", () => {
     activeFilter = button.dataset.filter;
     document.querySelectorAll("[data-filter]").forEach((item) => item.classList.toggle("selected", item === button));
     renderContacts();
   }));
-  document.getElementById("new-chat").addEventListener("click", () => {
-    search.focus();
-    search.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  });
+  document.querySelector('.nav-button[aria-label="Search people"]').addEventListener("click", focusContactSearch);
+  document.getElementById("new-chat").addEventListener("click", focusContactSearch);
   document.getElementById("rail-profile").addEventListener("click", () => modal.classList.remove("hidden"));
   document.getElementById("profile-menu").addEventListener("click", () => modal.classList.remove("hidden"));
   document.querySelectorAll("[data-close-modal]").forEach((button) => button.addEventListener("click", () => modal.classList.add("hidden")));
@@ -534,11 +536,16 @@
     }
   });
   document.getElementById("back-to-list").addEventListener("click", closeChat);
+  document.querySelector('.nav-button[aria-label="Exit chat"]').addEventListener("click", closeChat);
   document.querySelectorAll("[data-call]").forEach((button) => button.addEventListener("click", () => {
-    toast("Browser audio/video calling isn't available in this frontend yet.");
+    if (!activePeer) {
+      toast("Open a conversation to start a call.");
+      return;
+    }
+    window.ChatConnectCalls.start(activePeer, button.dataset.call);
   }));
   document.getElementById("chat-more").addEventListener("click", () => {
-    toast("Messages in this conversation disappear after both people leave.");
+    toast("Viewed messages disappear when either person leaves this conversation. Unread messages stay.");
   });
 
   window.addEventListener("pagehide", () => {

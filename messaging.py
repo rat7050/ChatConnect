@@ -5,9 +5,8 @@ The client never tells us who it is, and every query checks that user_id.
 
 When is a message deleted?
   1. The receiver opens the chat  -> the message is marked "viewed" (both people can see it).
-  2. It stays while EITHER person still has this chat open.
-  3. Once the receiver has viewed it AND both people have left the chat, it is deleted
-     together with its reactions and any attached file.
+  2. When either person leaves the chat, viewed messages are deleted together with their
+     reactions and any attached file.
   Messages the receiver has not viewed yet are never deleted (offline delivery).
 """
 import mimetypes
@@ -228,7 +227,7 @@ def send_file(sender_id, receiver_id, name, mime, data, reply_to_id=None):
 
 # ---------------------------------------------------------------- deletion
 def _sweep(conn):
-    """Delete messages that were viewed by the receiver when nobody has the chat open any more."""
+    """Delete viewed messages when nobody has the chat open, including after presence expires."""
     conn.execute("DELETE FROM presence WHERE last_seen < ?", (time.time() - PRESENCE_TIMEOUT,))
     ready = (
         "viewed_at IS NOT NULL "
@@ -242,6 +241,16 @@ def _sweep(conn):
     )
     conn.execute(f"DELETE FROM messages WHERE {ready}")  # reactions are removed by ON DELETE CASCADE
     conn.execute("DELETE FROM reactions WHERE message_id NOT IN (SELECT id FROM messages)")
+
+
+def _delete_viewed_messages(conn, condition, parameters):
+    where = f"viewed_at IS NOT NULL AND ({condition})"
+    conn.execute(
+        "INSERT INTO read_receipts (sender_id, receiver_id, read_at) "
+        f"SELECT sender_id, receiver_id, viewed_at FROM messages WHERE {where}",
+        parameters,
+    )
+    conn.execute(f"DELETE FROM messages WHERE {where}", parameters)
 
 
 def open_conversation(user_id, peer_id):
@@ -301,57 +310,26 @@ def open_conversation(user_id, peer_id):
 
 
 def leave_chat(user_id, peer_id):
-    """The user pressed Back. Delete all viewed messages between the two users immediately."""
+    """Delete viewed messages in this conversation when either user leaves."""
     with get_conn() as conn:
         conn.execute("DELETE FROM presence WHERE user_id = ? AND peer_id = ?", (user_id, peer_id))
-
-        # Force-delete every viewed message in this conversation regardless of
-        # whether the peer is still in the chat.
-        conn.execute(
-            "INSERT INTO read_receipts (sender_id, receiver_id, read_at) "
-            "SELECT sender_id, receiver_id, viewed_at FROM messages "
-            "WHERE viewed_at IS NOT NULL "
-            "AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))",
+        _delete_viewed_messages(
+            conn,
+            "(sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)",
             (user_id, peer_id, peer_id, user_id),
         )
-        conn.execute(
-            "DELETE FROM messages WHERE viewed_at IS NOT NULL "
-            "AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))",
-            (user_id, peer_id, peer_id, user_id),
-        )
-
         _sweep(conn)
 
 
 def leave_all_chats(user_id):
-    """Remove ALL presence rows for this user and delete any now-eligible viewed messages.
-
-    Called on logout so that every conversation the user had open is cleaned up
-    immediately — not just the one currently shown on screen.
-
-    On logout we force-delete ALL viewed messages where this user is either the
-    sender or the receiver — the other side already read them, so they are gone
-    for good regardless of whether the peer is still online.
-    Unviewed messages are never touched (offline delivery still works).
-    """
+    """Remove this user's presence and delete their viewed messages from all chats."""
     with get_conn() as conn:
         conn.execute("DELETE FROM presence WHERE user_id = ?", (user_id,))
-
-        # All viewed messages this user is part of (sender OR receiver).
-        conn.execute(
-            "INSERT INTO read_receipts (sender_id, receiver_id, read_at) "
-            "SELECT sender_id, receiver_id, viewed_at FROM messages "
-            "WHERE viewed_at IS NOT NULL "
-            "AND (sender_id = ? OR receiver_id = ?)",
+        _delete_viewed_messages(
+            conn,
+            "sender_id = ? OR receiver_id = ?",
             (user_id, user_id),
         )
-        conn.execute(
-            "DELETE FROM messages WHERE viewed_at IS NOT NULL "
-            "AND (sender_id = ? OR receiver_id = ?)",
-            (user_id, user_id),
-        )
-
-        # Clean up anything else now eligible (e.g. peer also just left).
         _sweep(conn)
 
 

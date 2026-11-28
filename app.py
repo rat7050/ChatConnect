@@ -16,6 +16,7 @@ from flask import Flask, jsonify, render_template, request, send_file
 import crypto
 import database as db
 import messaging
+import calling
 
 app = Flask(__name__, template_folder="templates", static_folder="public/static")
 app.config["MAX_CONTENT_LENGTH"] = messaging.MAX_FILE_BYTES + 1024 * 1024
@@ -47,6 +48,34 @@ def _json_error(message, status=400):
     return jsonify({"error": message}), status
 
 
+def _session_description(value, kind):
+    return (
+        isinstance(value, dict)
+        and set(value) == {"type", "sdp"}
+        and value.get("type") == kind
+        and isinstance(value.get("sdp"), str)
+        and 0 < len(value["sdp"]) <= 128 * 1024
+    )
+
+
+def _call_payload(call, user_id):
+    is_caller = call["caller_id"] == user_id
+    peer_id = call["callee_id"] if is_caller else call["caller_id"]
+    peer = db.get_user(peer_id)
+    return {
+        "id": call["id"],
+        "caller_id": call["caller_id"],
+        "callee_id": call["callee_id"],
+        "peer_id": peer_id,
+        "peer_name": (peer.get("display_name") or peer["username"]) if peer else "Unknown",
+        "kind": call["kind"],
+        "status": call["status"],
+        "offer": call["offer"],
+        "answer": call["answer"],
+        "remote_candidates": call["callee_candidates"] if is_caller else call["caller_candidates"],
+    }
+
+
 @app.before_request
 def enforce_csrf():
     if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
@@ -72,6 +101,7 @@ def home():
     return render_template(
         "index.html",
         user=user,
+        rtc_configuration=calling.get_rtc_configuration() if user else None,
         csrf=_csrf_for(_session_token()) if user else "",
         stickers=STICKERS,
         quick_emoji=QUICK_EMOJI,
@@ -112,10 +142,118 @@ def logout():
     user = _current_user()
     if user:
         messaging.leave_all_chats(user["id"])
+        calling.end_all_calls(user["id"])
         db.delete_session(_session_token())
     response = jsonify({"ok": True})
     response.delete_cookie(SESSION_COOKIE, path="/", samesite="Lax")
     return response
+
+
+@app.get("/api/calls/current")
+def current_call():
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    call = calling.get_active_call(user["id"])
+    return jsonify({"call": _call_payload(call, user["id"]) if call else None})
+
+
+@app.get("/api/calls/<call_id>")
+def get_call(call_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    call = calling.get_call(call_id, user["id"])
+    if call is None:
+        return _json_error("This call is no longer available.", 404)
+    return jsonify({"call": _call_payload(call, user["id"])})
+
+
+@app.post("/api/calls")
+def start_call():
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    data = request.get_json(silent=True) or {}
+    peer_id = data.get("peer_id")
+    kind = data.get("kind")
+    offer = data.get("offer")
+    if not isinstance(peer_id, str) or not peer_id or kind not in ("audio", "video"):
+        return _json_error("Choose a valid person and call type.")
+    if not _session_description(offer, "offer"):
+        return _json_error("The browser could not prepare the call.")
+    ok, error, call_id = calling.start_call(user["id"], peer_id, kind, offer)
+    if not ok:
+        return _json_error(error, 409 if "already in a call" in error else 400)
+    return jsonify({"call_id": call_id})
+
+
+@app.post("/api/calls/<call_id>/answer")
+def answer_call(call_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    data = request.get_json(silent=True) or {}
+    answer = data.get("answer")
+    if not _session_description(answer, "answer"):
+        return _json_error("The browser could not prepare the call answer.")
+    if not calling.accept_call(call_id, user["id"], answer):
+        return _json_error("This call is no longer ringing.", 409)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/calls/<call_id>/candidate")
+def add_call_candidate(call_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    candidate = (request.get_json(silent=True) or {}).get("candidate")
+    if (
+        not isinstance(candidate, dict)
+        or not set(candidate).issubset({"candidate", "sdpMid", "sdpMLineIndex", "usernameFragment"})
+        or not isinstance(candidate.get("candidate"), str)
+        or len(candidate["candidate"]) > 4096
+        or (candidate.get("sdpMid") is not None and not isinstance(candidate.get("sdpMid"), str))
+        or (candidate.get("sdpMLineIndex") is not None and not isinstance(candidate.get("sdpMLineIndex"), int))
+        or (candidate.get("usernameFragment") is not None
+            and not isinstance(candidate.get("usernameFragment"), str))
+    ):
+        return _json_error("Invalid network candidate.")
+    if not calling.add_candidate(call_id, user["id"], candidate):
+        return _json_error("This call is no longer available.", 404)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/calls/<call_id>/reject")
+def reject_call(call_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    if not calling.reject_call(call_id, user["id"]):
+        return _json_error("This call is no longer ringing.", 409)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/calls/<call_id>/end")
+def end_call(call_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    if not calling.end_call(call_id, user["id"]):
+        return _json_error("This call has already ended.", 409)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/calls/<call_id>/heartbeat")
+def call_heartbeat(call_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    call = calling.get_call(call_id, user["id"])
+    if call is None or call["status"] != "active":
+        return _json_error("This call is no longer active.", 409)
+    calling.heartbeat(call_id, user["id"])
+    return jsonify({"ok": True})
 
 
 @app.get("/api/contacts")

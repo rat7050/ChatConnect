@@ -29,9 +29,9 @@ To expose the app on a network, set `HOST=0.0.0.0` and `PORT` as needed. Use HTT
 
 Create an account with a display name, a 3-20 character username, and a password of at least 8 characters. Search for a username to start a conversation. The interface supports text, emoji, stickers, file attachments (up to 50 MB each), replies, reactions, profile photos, and light/dark appearance.
 
-Messages are marked as seen when the recipient opens the conversation. Viewed messages are removed when both people have left; unseen messages remain available for offline delivery. Files and reactions are removed with their messages.
+Messages are marked as seen when the recipient opens the conversation. Viewed messages are removed when either person leaves the chat; unseen messages remain available for offline delivery. Files and reactions are removed with their messages.
 
-Audio/video call signaling and relay helpers remain in `calling.py`, but the new browser frontend does not yet include live calling. The previous call interface depended on Streamlit WebRTC and has not been ported.
+Audio/video calls use browser WebRTC with database-backed signaling. Media travels directly between the two browsers; the Flask server does not relay call audio or video. Calls require HTTPS and microphone/camera permission. STUN is configured by default; a TURN server may be needed on restrictive networks.
 
 ## Network settings
 
@@ -44,14 +44,14 @@ $env:TURN_USERNAME = "your-username"
 $env:TURN_CREDENTIAL = "your-password"
 ```
 
-Never commit real credentials. TURN configuration is used by the retained call helpers; it does not enable calls in the current frontend.
+Never commit real credentials. TURN settings are passed to authenticated browsers for WebRTC; prefer short-lived TURN credentials from your provider.
 
 ## Deployment notes
 
 - Use HTTPS for a public deployment and set a strong, private `SECRET_KEY` only if you later enable Flask-managed sessions; the current login tokens are stored server-side.
 - Use a persistent disk for the SQLite database and encryption key, and run a single app instance.
 - Use a reverse proxy for TLS and set `HOST=0.0.0.0` plus the platform-provided `PORT`.
-- The current browser calling interface is not available; `calling.py` still requires its media dependencies for standalone use.
+- Browser calls use the persistent database for signaling. Configure TURN credentials in Vercel for reliable calls across restrictive networks.
 
 ### Vercel with Neon
 

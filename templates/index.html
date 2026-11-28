@@ -17,7 +17,7 @@
       <div class="auth-heading">
         <div class="auth-icon">✳</div>
         <h1>Stay close, wherever you are.</h1>
-        <p>Private conversations that disappear when you're done.</p>
+        <p>Viewed messages disappear when either person leaves the chat.</p>
       </div>
       <div class="auth-tabs" role="tablist">
         <button class="auth-tab active" data-auth-tab="login">Log in</button>
@@ -45,8 +45,8 @@
     <nav class="app-nav" aria-label="Primary navigation">
       <div class="nav-main">
         <button class="nav-button active" aria-label="Chats" title="Chats"><span>▣</span></button>
-        <button class="nav-button" aria-label="Calls" title="Calls"><span>⌕</span></button>
-        <button class="nav-button" aria-label="Communities" title="Communities"><span>⌘</span></button>
+        <button class="nav-button" aria-label="Search people" title="Search people"><span>⌕</span></button>
+        <button class="nav-button" aria-label="Exit chat" title="Exit chat"><span>‹</span></button>
         <button class="nav-button" aria-label="Updates" title="Updates"><span>◉</span></button>
       </div>
       <div class="nav-bottom">
@@ -81,7 +81,7 @@
       <div class="contact-list" id="contact-list" aria-live="polite"></div>
       <footer class="sidebar-footer">
         <span class="secure-mark">⌑</span>
-        <span>Messages are private and disappear after they're read.</span>
+        <span>Viewed messages disappear when either person leaves the chat.</span>
       </footer>
     </aside>
 
@@ -96,7 +96,7 @@
         </div>
         <h2>Conversations, without the noise.</h2>
         <p>Pick a chat from the list, or search for someone to say hello.</p>
-        <div class="welcome-note"><span>🔒</span> Messages disappear after both people leave the conversation.</div>
+        <div class="welcome-note"><span>🔒</span> Viewed messages disappear when either person leaves the chat. Unread messages stay.</div>
       </section>
 
       <section class="chat-screen hidden" id="chat-screen">
@@ -127,13 +127,31 @@
             </div>
             <button class="send-button" type="submit" aria-label="Send message" title="Send message"><span>➤</span></button>
           </form>
-          <div class="composer-caption"><span>↵</span> to send <span class="caption-dot">·</span> Messages disappear after reading</div>
+          <div class="composer-caption"><span>↵</span> to send <span class="caption-dot">·</span> Viewed messages disappear when either person leaves</div>
         </div>
       </section>
     </main>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <div class="call-backdrop hidden" id="call-overlay">
+    <section class="call-dialog" role="dialog" aria-modal="true" aria-labelledby="call-title">
+      <header class="call-header">
+        <div><span class="eyebrow">CHATCONNECT CALL</span><h2 id="call-title">Call</h2></div>
+      </header>
+      <p class="call-status" id="call-status" aria-live="polite"></p>
+      <div class="call-video-stage hidden" id="call-video-stage">
+        <video id="remote-video" autoplay playsinline></video>
+        <video id="local-video" autoplay playsinline muted></video>
+      </div>
+      <div class="call-controls">
+        <button class="button button-quiet hidden" id="call-accept" type="button">Answer</button>
+        <button class="button button-quiet hidden" id="call-mute" type="button">Mute</button>
+        <button class="button button-quiet hidden" id="call-camera" type="button">Turn camera off</button>
+        <button class="button call-end" id="call-end" type="button">End call</button>
+      </div>
+    </section>
+  </div>
   <div class="modal-backdrop hidden" id="profile-modal">
     <section class="profile-modal" role="dialog" aria-modal="true" aria-labelledby="profile-title">
       <header class="modal-header"><div><span class="eyebrow">YOUR SPACE</span><h2 id="profile-title">Profile & settings</h2></div><button class="icon-button" data-close-modal aria-label="Close">×</button></header>
@@ -156,11 +174,13 @@
       username: {{ user.username|tojson }},
       displayName: {{ (user.display_name or user.username)|tojson }},
       hasAvatar: {{ (user.avatar_data is not none)|tojson }},
+      rtcConfiguration: {{ rtc_configuration|tojson }},
       csrf: {{ csrf|tojson }},
       stickers: {{ stickers|tojson }},
       quickEmoji: {{ quick_emoji|tojson }}
     };
   </script>
+  <script src="{{ url_for('static', filename='calls.js') }}" defer></script>
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 {% endif %}
 {% if not user %}
