@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf }}">
+  <meta name="theme-color" content="#00a884">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <title>ChatConnect</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="{% if user and user.theme == 'dark' %}dark{% endif %}">
+{% if not user %}
+  <main class="auth-page">
+    <div class="auth-brand"><span class="brand-mark">◉</span><span>ChatConnect</span></div>
+    <section class="auth-card">
+      <div class="auth-heading">
+        <div class="auth-icon">✳</div>
+        <h1>Stay close, wherever you are.</h1>
+        <p>Private conversations that disappear when you're done.</p>
+      </div>
+      <div class="auth-tabs" role="tablist">
+        <button class="auth-tab active" data-auth-tab="login">Log in</button>
+        <button class="auth-tab" data-auth-tab="register">Create account</button>
+      </div>
+      <form class="auth-form active" id="login-form">
+        <label>Username<input name="username" autocomplete="username" placeholder="Your username" required></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" placeholder="Your password" required></label>
+        <button class="button button-primary auth-submit" type="submit">Log in <span>→</span></button>
+      </form>
+      <form class="auth-form" id="register-form">
+        <label>Your name<input name="name" maxlength="60" autocomplete="name" placeholder="How people know you" required></label>
+        <label>Username<input name="username" minlength="3" maxlength="20" autocomplete="username" placeholder="3–20 letters, numbers or _" required></label>
+        <label>Password<input name="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="At least 8 characters" required></label>
+        <label>Repeat password<input name="password_again" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="Enter it again" required></label>
+        <button class="button button-primary auth-submit" type="submit">Create account <span>→</span></button>
+      </form>
+      <div class="auth-message" id="auth-message" role="status"></div>
+      <p class="auth-footnote"><span>🔒</span> Your messages are encrypted while stored.</p>
+    </section>
+    <div class="auth-bottom">A little more personal. A little less permanent.</div>
+  </main>
+{% else %}
+  <div class="app-shell" id="app-shell" data-user-id="{{ user.id }}" data-username="{{ user.username|e }}">
+    <nav class="app-nav" aria-label="Primary navigation">
+      <div class="nav-main">
+        <button class="nav-button active" aria-label="Chats" title="Chats"><span>▣</span></button>
+        <button class="nav-button" aria-label="Calls" title="Calls"><span>⌕</span></button>
+        <button class="nav-button" aria-label="Communities" title="Communities"><span>⌘</span></button>
+        <button class="nav-button" aria-label="Updates" title="Updates"><span>◉</span></button>
+      </div>
+      <div class="nav-bottom">
+        <button class="nav-button nav-profile" id="rail-profile" aria-label="Profile" title="Profile"><span class="nav-avatar" id="rail-avatar">{{ (user.display_name or user.username)[:1]|upper }}</span></button>
+      </div>
+    </nav>
+    <aside class="sidebar" id="sidebar">
+      <header class="sidebar-top">
+        <span class="chat-brand">ChatConnect</span>
+        <div class="sidebar-actions">
+          <button class="icon-button" id="new-chat" aria-label="Find a person" title="Find a person">✎</button>
+          <button class="icon-button" id="profile-menu" aria-label="More options" title="More options">⋮</button>
+        </div>
+      </header>
+      <div class="sidebar-title-row">
+        <div>
+          <h1>Chats</h1>
+          <p>Good conversations, right here.</p>
+        </div>
+        <span class="online-indicator" title="Connected"></span>
+      </div>
+      <div class="search-wrap">
+        <span class="search-icon">⌕</span>
+        <input id="contact-search" type="search" placeholder="Search or start a new chat" autocomplete="off">
+        <button class="search-clear" id="search-clear" aria-label="Clear search">×</button>
+      </div>
+      <div class="filter-row">
+        <button class="filter-chip selected" data-filter="all">All</button>
+        <button class="filter-chip" data-filter="unread">Unread</button>
+        <button class="filter-chip" data-filter="people">People</button>
+      </div>
+      <div class="contact-list" id="contact-list" aria-live="polite"></div>
+      <footer class="sidebar-footer">
+        <span class="secure-mark">⌑</span>
+        <span>Messages are private and disappear after they're read.</span>
+      </footer>
+    </aside>
+
+    <main class="conversation" id="conversation">
+      <section class="welcome-screen" id="welcome-screen">
+        <div class="welcome-art">
+          <div class="art-orbit orbit-one"></div>
+          <div class="art-orbit orbit-two"></div>
+          <div class="art-chat-card"><span>Hey there</span><span class="art-check">✓✓</span></div>
+          <div class="art-chat-card art-chat-reply">Hey! 👋</div>
+          <div class="welcome-plant">✳</div>
+        </div>
+        <h2>Conversations, without the noise.</h2>
+        <p>Pick a chat from the list, or search for someone to say hello.</p>
+        <div class="welcome-note"><span>🔒</span> Messages disappear after both people leave the conversation.</div>
+      </section>
+
+      <section class="chat-screen hidden" id="chat-screen">
+        <header class="chat-header">
+          <button class="icon-button mobile-back" id="back-to-list" aria-label="Back to chats">‹</button>
+          <div class="avatar chat-avatar" id="peer-avatar"></div>
+          <div class="chat-identity">
+            <div class="chat-name" id="peer-name"></div>
+            <div class="chat-subtitle" id="peer-handle"></div>
+          </div>
+          <div class="chat-header-actions">
+            <button class="call-button" data-call="audio" aria-label="Audio call" title="Audio call">☎</button>
+            <button class="call-button" data-call="video" aria-label="Video call" title="Video call">▣</button>
+            <button class="icon-button chat-more" id="chat-more" aria-label="Chat options" title="Chat options">⋮</button>
+          </div>
+        </header>
+        <div class="message-area" id="message-area" aria-live="polite"></div>
+        <div class="composer-wrap">
+          <div class="composer-context hidden" id="composer-context"></div>
+          <div class="emoji-panel hidden" id="emoji-panel"></div>
+          <form class="composer" id="message-form">
+            <button type="button" class="composer-tool" id="emoji-toggle" aria-label="Emoji and stickers" title="Emoji and stickers">☺</button>
+            <button type="button" class="composer-tool attach-tool" id="attach-button" aria-label="Attach file" title="Attach file">＋</button>
+            <input id="file-input" type="file" multiple hidden>
+            <div class="composer-input-wrap">
+              <div class="attachment-preview hidden" id="attachment-preview"></div>
+              <textarea id="message-input" rows="1" maxlength="1000" placeholder="Type a message" aria-label="Type a message"></textarea>
+            </div>
+            <button class="send-button" type="submit" aria-label="Send message" title="Send message"><span>➤</span></button>
+          </form>
+          <div class="composer-caption"><span>↵</span> to send <span class="caption-dot">·</span> Messages disappear after reading</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <div class="modal-backdrop hidden" id="profile-modal">
+    <section class="profile-modal" role="dialog" aria-modal="true" aria-labelledby="profile-title">
+      <header class="modal-header"><div><span class="eyebrow">YOUR SPACE</span><h2 id="profile-title">Profile & settings</h2></div><button class="icon-button" data-close-modal aria-label="Close">×</button></header>
+      <form id="profile-form">
+        <div class="profile-photo-row">
+          <div class="avatar profile-avatar" id="profile-avatar">{{ (user.display_name or user.username)[:1]|upper }}</div>
+          <div><strong>Make it yours</strong><p>Choose a photo people will recognize.</p></div>
+          <label class="photo-pick">Change photo<input type="file" name="avatar" id="avatar-input" accept="image/jpeg,image/png,image/webp" hidden></label>
+        </div>
+        <label class="profile-label">Display name<input name="name" maxlength="60" value="{{ user.display_name or '' }}" required></label>
+        <label class="profile-label">Username<div class="username-field">@{{ user.username }}<span>Can't be changed</span></div></label>
+        <label class="theme-switch-row"><span><strong>Dark appearance</strong><small>Give your chats a softer glow.</small></span><input type="checkbox" id="theme-toggle" {% if user.theme == 'dark' %}checked{% endif %}><span class="switch"></span></label>
+        <div class="profile-buttons"><button type="button" class="button button-quiet" id="logout-button">Log out</button><button type="submit" class="button button-primary">Save changes</button></div>
+      </form>
+    </section>
+  </div>
+  <script>
+    window.CHATCONNECT = {
+      userId: {{ user.id|tojson }},
+      username: {{ user.username|tojson }},
+      displayName: {{ (user.display_name or user.username)|tojson }},
+      hasAvatar: {{ (user.avatar_data is not none)|tojson }},
+      csrf: {{ csrf|tojson }},
+      stickers: {{ stickers|tojson }},
+      quickEmoji: {{ quick_emoji|tojson }}
+    };
+  </script>
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+{% endif %}
+{% if not user %}
+  <script src="{{ url_for('static', filename='auth.js') }}" defer></script>
+{% endif %}
+</body>
+</html>

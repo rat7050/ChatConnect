@@ -1,0 +1,560 @@
+(() => {
+  const config = window.CHATCONNECT;
+  const shell = document.getElementById("app-shell");
+  const list = document.getElementById("contact-list");
+  const search = document.getElementById("contact-search");
+  const searchWrap = document.querySelector(".search-wrap");
+  const welcome = document.getElementById("welcome-screen");
+  const chatScreen = document.getElementById("chat-screen");
+  const messageArea = document.getElementById("message-area");
+  const input = document.getElementById("message-input");
+  const contextBar = document.getElementById("composer-context");
+  const emojiPanel = document.getElementById("emoji-panel");
+  const toastNode = document.getElementById("toast");
+  const modal = document.getElementById("profile-modal");
+  const dayFormatter = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
+  const timeFormatter = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+  let contacts = [];
+  let activePeer = null;
+  let currentMessages = [];
+  let replyTo = null;
+  let pendingFiles = [];
+  let activeFilter = "all";
+  let searchTimer;
+  let toastTimer;
+  let emojiTab = "emoji";
+
+  const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[char]);
+  const avatarColors = ["#d9eee0", "#dce9f4", "#f0e5d7", "#e7e0f2", "#f2e1e4", "#e5eccf"];
+  const avatarInk = ["#347d5f", "#397298", "#967044", "#765e9b", "#9c6470", "#687d3b"];
+
+  function initials(name) {
+    return [...(name || "?").trim()][0]?.toUpperCase() || "?";
+  }
+
+  function avatarHtml(name, username, className = "avatar") {
+    let hash = 0;
+    for (const char of (username || name || "?")) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+    const colorIndex = hash % avatarColors.length;
+    return `<span class="${className}" style="background:${avatarColors[colorIndex]};color:${avatarInk[colorIndex]}">${escapeHtml(initials(name))}</span>`;
+  }
+
+  async function api(url, options = {}) {
+    const headers = new Headers(options.headers || {});
+    headers.set("X-CSRF-Token", config.csrf);
+    const response = await fetch(url, { credentials: "same-origin", ...options, headers });
+    const result = response.status === 204 ? {} : await response.json().catch(() => ({}));
+    if (response.status === 401) {
+      window.location.reload();
+      throw new Error("Please log in again.");
+    }
+    if (!response.ok) throw new Error(result.error || "Something went wrong.");
+    return result;
+  }
+
+  function toast(message) {
+    toastNode.textContent = message;
+    toastNode.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastNode.classList.remove("show"), 2800);
+  }
+
+  function loadProfileAvatar() {
+    if (!config.hasAvatar) return;
+    const image = new Image();
+    image.alt = "Profile photo";
+    image.onload = () => {
+      ["rail-avatar", "profile-avatar"].forEach((id) => {
+        const avatar = document.getElementById(id);
+        if (avatar) avatar.replaceChildren(image.cloneNode());
+      });
+    };
+    image.src = `/api/avatar/${encodeURIComponent(config.userId)}`;
+  }
+
+  function readableDate(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    const today = new Date();
+    const yesterday = new Date();
+    yesterday.setDate(today.getDate() - 1);
+    if (date.toDateString() === today.toDateString()) return timeFormatter.format(date);
+    if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+    return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(date);
+  }
+
+  function filteredContacts() {
+    return contacts.filter((contact) => {
+      if (activeFilter === "unread" && !contact.unread) return false;
+      if (activeFilter === "people" && !contact.is_contact) return false;
+      return true;
+    });
+  }
+
+  function renderContacts() {
+    const visible = filteredContacts();
+    if (!visible.length) {
+      const isSearch = Boolean(search.value.trim());
+      const text = isSearch ? "No usernames matched. Check the spelling and try again."
+        : activeFilter === "unread" ? "You're all caught up. No unread messages."
+          : activeFilter === "people" ? "No conversations yet. Search for someone to say hello."
+            : "No chats yet. Search for a username to start a conversation.";
+      list.innerHTML = `<div class="contact-empty"><span>✳</span>${escapeHtml(text)}</div>`;
+      return;
+    }
+    list.innerHTML = visible.map((contact) => {
+      const name = contact.display_name || contact.username;
+      const preview = contact.last_preview || (contact.is_contact ? "Start a conversation" : `@${contact.username} · tap to chat`);
+      const selected = activePeer?.id === contact.id ? " active" : "";
+      const unread = Number(contact.unread) > 0
+        ? `<span class="unread-badge">${Number(contact.unread) > 99 ? "99+" : Number(contact.unread)}</span>` : "";
+      return `<button class="contact-row${selected}" data-peer-id="${escapeHtml(contact.id)}">
+        ${avatarHtml(name, contact.username)}
+        <span class="contact-info">
+          <span class="contact-main"><span class="contact-name">${escapeHtml(name)}</span><time class="contact-time">${escapeHtml(readableDate(contact.last_at))}</time></span>
+          <span class="contact-preview-row"><span class="contact-preview">${escapeHtml(preview)}</span>${unread}</span>
+        </span>
+      </button>`;
+    }).join("");
+  }
+
+  async function loadContacts() {
+    try {
+      const params = new URLSearchParams();
+      if (search.value.trim()) params.set("q", search.value.trim());
+      contacts = await api(`/api/contacts?${params}`);
+      renderContacts();
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  function closeReply() {
+    replyTo = null;
+    contextBar.classList.add("hidden");
+    contextBar.replaceChildren();
+  }
+
+  function setReply(message) {
+    const senderName = message.sender_id === config.userId
+      ? "You" : (activePeer.display_name || activePeer.username);
+    let preview = message.body || "";
+    if (message.kind === "file") preview = `📎 ${message.file_name || "File"}`;
+    if (message.kind === "sticker") {
+      const sticker = config.stickers.find((item) => item.id === message.body);
+      preview = sticker ? `${sticker.emoji} ${sticker.label}` : "Sticker";
+    }
+    replyTo = { id: message.id, sender: senderName, preview: preview.slice(0, 120) };
+    contextBar.innerHTML = `<span><span class="context-author">Replying to ${escapeHtml(replyTo.sender)}</span>${escapeHtml(replyTo.preview)}</span><button class="context-close" type="button" aria-label="Cancel reply">×</button>`;
+    contextBar.classList.remove("hidden");
+    contextBar.querySelector(".context-close").addEventListener("click", closeReply);
+    input.focus();
+  }
+
+  function messageDay(message) {
+    const date = new Date(message.created_at);
+    return Number.isNaN(date.getTime()) ? "" : date.toDateString();
+  }
+
+  function messagePreview(message) {
+    if (message.kind === "file") return `📎 ${message.file_name || "File"}`;
+    if (message.kind === "sticker") {
+      return config.stickers.find((item) => item.id === message.body)?.emoji || "🎭";
+    }
+    return message.body || "";
+  }
+
+  function formatSize(size) {
+    const bytes = Number(size) || 0;
+    return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function fileContent(message) {
+    const url = `/api/files/${encodeURIComponent(message.id)}`;
+    const mime = message.file_mime || "";
+    let preview = "";
+    if (["image/jpeg", "image/png", "image/webp", "image/gif"].includes(mime)) {
+      preview = `<a href="${url}" target="_blank" rel="noopener"><img class="message-image" src="${url}" alt="${escapeHtml(message.file_name || "Shared image")}" loading="lazy"></a>`;
+    } else if (["video/mp4", "video/ogg", "video/webm"].includes(mime)) {
+      preview = `<video class="message-video" src="${url}" controls preload="metadata"></video>`;
+    } else if (["audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/webm"].includes(mime)) {
+      preview = `<audio class="message-audio" src="${url}" controls preload="metadata"></audio>`;
+    }
+    const isImage = mime.startsWith("image/");
+    return `${preview}<div class="file-card"><span class="file-symbol">${isImage ? "▧" : "↗"}</span><span class="file-meta"><span class="file-name">${escapeHtml(message.file_name || "File")}</span><span class="file-size">${escapeHtml(formatSize(message.file_size))}</span></span><a class="file-download" href="${url}?download=1" aria-label="Download file">↓</a></div>`;
+  }
+
+  function reactionMarkup(message) {
+    const info = message.reactions || { counts: {}, by_user: {} };
+    const items = Object.entries(info.counts || {});
+    if (!items.length) return "";
+    return `<div class="reaction-line">${items.map(([emoji, count]) => {
+      const mine = info.by_user?.[config.userId] === emoji;
+      return `<button class="reaction-chip${mine ? " mine-reaction" : ""}" data-react-message="${escapeHtml(message.id)}" data-emoji="${escapeHtml(emoji)}">${escapeHtml(emoji)} ${count}</button>`;
+    }).join("")}</div>`;
+  }
+
+  function renderMessage(message) {
+    const mine = message.sender_id === config.userId;
+    const rowClass = mine ? "message-row mine" : "message-row";
+    const time = timeFormatter.format(new Date(message.created_at));
+    const read = Boolean(message.viewed_at);
+    const ticks = mine ? `<span class="message-ticks${read ? " seen" : ""}" title="${read ? "Seen" : message.status === "delivered" ? "Delivered" : "Sent"}">${read || message.status === "delivered" ? "✓✓" : "✓"}</span>` : "";
+    let quote = "";
+    if (message.reply_to_id) {
+      const originalAuthor = message.reply_sender_id === config.userId ? "You"
+        : message.reply_sender_id ? (activePeer.display_name || activePeer.username) : "Unavailable";
+      quote = `<div class="reply-quote"><strong>${escapeHtml(originalAuthor)}</strong>${escapeHtml(message.reply_preview || "Message is no longer available.")}</div>`;
+    }
+    let body;
+    if (message.kind === "file") body = fileContent(message);
+    else if (message.kind === "sticker") {
+      const sticker = config.stickers.find((item) => item.id === message.body);
+      body = `<span class="sticker-message">${escapeHtml(sticker?.emoji || "🎭")}</span>`;
+    } else body = escapeHtml(message.body || "");
+
+    return `<article class="${rowClass}" data-message-id="${escapeHtml(message.id)}">
+      <div class="message-content"><div class="bubble">${quote}<div class="message-body">${body}</div><span class="bubble-meta">${escapeHtml(time)}${ticks}</span></div>
+      ${reactionMarkup(message)}
+      <div class="message-actions"><button class="message-action" data-reply-message="${escapeHtml(message.id)}">↩ Reply</button><button class="message-action" data-open-reactions="${escapeHtml(message.id)}">☺ React</button></div></div>
+    </article>`;
+  }
+
+  function renderMessages(messages, shouldScroll = false) {
+    const nearBottom = messageArea.scrollHeight - messageArea.scrollTop - messageArea.clientHeight < 110;
+    currentMessages = messages;
+    if (!messages.length) {
+      messageArea.innerHTML = `<div class="empty-conversation"><strong>A good chat starts with hello.</strong>Send a message, emoji, or little sticker.</div>`;
+      return;
+    }
+    let previousDay = null;
+    let html = "";
+    for (const message of messages.slice(-40)) {
+      const day = messageDay(message);
+      if (day !== previousDay) {
+        const label = day ? dayFormatter.format(new Date(message.created_at)) : "";
+        html += `<div class="day-separator"><span>${escapeHtml(label)}</span></div>`;
+        previousDay = day;
+      }
+      html += renderMessage(message);
+    }
+    messageArea.innerHTML = html;
+    if (shouldScroll || nearBottom) messageArea.scrollTop = messageArea.scrollHeight;
+  }
+
+  async function refreshConversation(scroll = false) {
+    if (!activePeer) return;
+    const currentId = activePeer.id;
+    try {
+      const result = await api(`/api/conversations/${encodeURIComponent(currentId)}/open`, { method: "POST" });
+      if (activePeer?.id === currentId) renderMessages(result.messages, scroll);
+      await loadContacts();
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  async function openChat(peer) {
+    if (activePeer?.id === peer.id) return;
+    if (activePeer) {
+      const previousId = activePeer.id;
+      activePeer = null;
+      try {
+        await api(`/api/conversations/${encodeURIComponent(previousId)}/leave`, { method: "POST" });
+      } catch (error) {
+        toast(error.message);
+      }
+    }
+    activePeer = peer;
+    closeReply();
+    emojiPanel.classList.add("hidden");
+    shell.classList.add("chat-open");
+    welcome.classList.add("hidden");
+    chatScreen.classList.remove("hidden");
+    const name = peer.display_name || peer.username;
+    document.getElementById("peer-name").textContent = name;
+    document.getElementById("peer-handle").textContent = `@${peer.username}`;
+    document.getElementById("peer-avatar").textContent = initials(name);
+    let hash = 0;
+    for (const char of peer.username) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+    document.getElementById("peer-avatar").style.background = avatarColors[hash % avatarColors.length];
+    document.getElementById("peer-avatar").style.color = avatarInk[hash % avatarInk.length];
+    await refreshConversation(true);
+    input.focus();
+  }
+
+  function closeChat() {
+    if (activePeer) {
+      const peerId = activePeer.id;
+      api(`/api/conversations/${encodeURIComponent(peerId)}/leave`, { method: "POST" })
+        .then(loadContacts).catch((error) => toast(error.message));
+    }
+    activePeer = null;
+    currentMessages = [];
+    closeReply();
+    emojiPanel.classList.add("hidden");
+    shell.classList.remove("chat-open");
+    welcome.classList.remove("hidden");
+    chatScreen.classList.add("hidden");
+  }
+
+  async function sendReaction(messageId, emoji) {
+    const message = currentMessages.find((item) => item.id === messageId);
+    const selected = message?.reactions?.by_user?.[config.userId];
+    try {
+      await api(`/api/messages/${encodeURIComponent(messageId)}/reaction`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ emoji: selected === emoji ? null : emoji }),
+      });
+      emojiPanel.classList.add("hidden");
+      await refreshConversation();
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  function buildEmojiPanel() {
+    const isSticker = emojiTab === "stickers";
+    const choices = isSticker
+      ? config.stickers.map((sticker) => `<button class="sticker-choice" data-send-sticker="${escapeHtml(sticker.id)}"><span>${escapeHtml(sticker.emoji)}</span><span>${escapeHtml(sticker.label)}</span></button>`).join("")
+      : config.quickEmoji.map((emoji) => `<button class="emoji-choice" data-insert-emoji="${escapeHtml(emoji)}">${escapeHtml(emoji)}</button>`).join("");
+    emojiPanel.innerHTML = `<div class="emoji-tabs"><button class="emoji-tab${isSticker ? "" : " active"}" data-emoji-tab="emoji">Emoji</button><button class="emoji-tab${isSticker ? " active" : ""}" data-emoji-tab="stickers">Stickers</button></div><div class="emoji-grid${isSticker ? " sticker-grid" : ""}">${choices}</div>`;
+  }
+
+  function renderAttachments() {
+    const preview = document.getElementById("attachment-preview");
+    preview.innerHTML = pendingFiles.map((file, index) => `<span class="attachment-pill"><span>📎 ${escapeHtml(file.name)}</span><button type="button" data-remove-file="${index}" aria-label="Remove ${escapeHtml(file.name)}">×</button></span>`).join("");
+    preview.classList.toggle("hidden", !pendingFiles.length);
+  }
+
+  async function submitMessage(event) {
+    event.preventDefault();
+    if (!activePeer) return;
+    const text = input.value.trim();
+    if (!text && !pendingFiles.length) return;
+    const payload = new FormData();
+    if (text) payload.append("text", text);
+    if (replyTo) payload.append("reply_to_id", replyTo.id);
+    pendingFiles.forEach((file) => payload.append("files", file));
+    try {
+      const result = await api(`/api/conversations/${encodeURIComponent(activePeer.id)}/messages`, { method: "POST", body: payload });
+      input.value = "";
+      input.style.height = "36px";
+      pendingFiles = [];
+      renderAttachments();
+      closeReply();
+      if (result.errors?.length) toast(result.errors.join(" · "));
+      await refreshConversation(true);
+    } catch (error) {
+      toast(error.message);
+      await refreshConversation();
+    }
+  }
+
+  async function saveProfile(event) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    try {
+      await api("/api/profile", { method: "POST", body: data });
+      config.displayName = data.get("name");
+      if (data.get("avatar")?.size) config.hasAvatar = true;
+      const letter = initials(config.displayName);
+      const railAvatar = document.getElementById("rail-avatar");
+      const profileAvatar = document.getElementById("profile-avatar");
+      if (railAvatar) railAvatar.textContent = letter;
+      if (profileAvatar) profileAvatar.textContent = letter;
+      loadProfileAvatar();
+      modal.classList.add("hidden");
+      toast("Profile saved.");
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  list.addEventListener("click", (event) => {
+    const row = event.target.closest("[data-peer-id]");
+    if (!row) return;
+    const peer = contacts.find((contact) => contact.id === row.dataset.peerId);
+    if (peer) openChat(peer);
+  });
+
+  messageArea.addEventListener("click", (event) => {
+    const replyButton = event.target.closest("[data-reply-message]");
+    if (replyButton) {
+      const message = currentMessages.find((item) => item.id === replyButton.dataset.replyMessage);
+      if (message) setReply(message);
+      return;
+    }
+    const reactButton = event.target.closest("[data-react-message]");
+    if (reactButton) {
+      sendReaction(reactButton.dataset.reactMessage, reactButton.dataset.emoji);
+      return;
+    }
+    const reactionTarget = event.target.closest("[data-open-reactions]");
+    if (reactionTarget) {
+      emojiTab = "emoji";
+      buildEmojiPanel();
+      emojiPanel.classList.remove("hidden");
+      emojiPanel.dataset.targetMessage = reactionTarget.dataset.openReactions;
+    }
+  });
+
+  emojiPanel.addEventListener("click", (event) => {
+    const tab = event.target.closest("[data-emoji-tab]");
+    if (tab) {
+      emojiTab = tab.dataset.emojiTab;
+      buildEmojiPanel();
+      return;
+    }
+    const sticker = event.target.closest("[data-send-sticker]");
+    if (sticker) {
+      sendSticker(sticker.dataset.sendSticker);
+      emojiPanel.classList.add("hidden");
+      return;
+    }
+    const emoji = event.target.closest("[data-insert-emoji]");
+    if (emoji) {
+      const targetId = emojiPanel.dataset.targetMessage;
+      if (targetId) {
+        emojiPanel.dataset.targetMessage = "";
+        sendReaction(targetId, emoji.dataset.insertEmoji);
+      } else {
+        input.value += emoji.dataset.insertEmoji;
+        input.focus();
+        input.dispatchEvent(new Event("input"));
+      }
+    }
+  });
+
+  async function sendSticker(stickerId) {
+    if (!activePeer) return;
+    try {
+      await api(`/api/conversations/${encodeURIComponent(activePeer.id)}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sticker_id: stickerId }),
+      });
+      await refreshConversation(true);
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  document.getElementById("message-form").addEventListener("submit", submitMessage);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      document.getElementById("message-form").requestSubmit();
+    }
+  });
+  input.addEventListener("input", () => {
+    input.style.height = "36px";
+    input.style.height = `${Math.min(input.scrollHeight, 115)}px`;
+  });
+  document.getElementById("attach-button").addEventListener("click", () => document.getElementById("file-input").click());
+  document.getElementById("file-input").addEventListener("change", (event) => {
+    pendingFiles = [...pendingFiles, ...event.target.files];
+    event.target.value = "";
+    renderAttachments();
+  });
+  document.getElementById("attachment-preview").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-remove-file]");
+    if (!button) return;
+    pendingFiles.splice(Number(button.dataset.removeFile), 1);
+    renderAttachments();
+  });
+  document.getElementById("emoji-toggle").addEventListener("click", () => {
+    emojiTab = "emoji";
+    emojiPanel.dataset.targetMessage = "";
+    buildEmojiPanel();
+    emojiPanel.classList.toggle("hidden");
+  });
+  search.addEventListener("input", () => {
+    searchWrap.classList.toggle("has-value", Boolean(search.value));
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(loadContacts, 220);
+  });
+  document.getElementById("search-clear").addEventListener("click", () => {
+    search.value = "";
+    searchWrap.classList.remove("has-value");
+    loadContacts();
+  });
+  document.querySelectorAll("[data-filter]").forEach((button) => button.addEventListener("click", () => {
+    activeFilter = button.dataset.filter;
+    document.querySelectorAll("[data-filter]").forEach((item) => item.classList.toggle("selected", item === button));
+    renderContacts();
+  }));
+  document.getElementById("new-chat").addEventListener("click", () => {
+    search.focus();
+    search.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  });
+  document.getElementById("rail-profile").addEventListener("click", () => modal.classList.remove("hidden"));
+  document.getElementById("profile-menu").addEventListener("click", () => modal.classList.remove("hidden"));
+  document.querySelectorAll("[data-close-modal]").forEach((button) => button.addEventListener("click", () => modal.classList.add("hidden")));
+  modal.addEventListener("click", (event) => {
+    if (event.target === modal) modal.classList.add("hidden");
+  });
+  document.getElementById("profile-form").addEventListener("submit", saveProfile);
+  document.getElementById("avatar-input").addEventListener("change", (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      toast("Profile photos must be 5 MB or smaller.");
+      event.target.value = "";
+      return;
+    }
+    const image = document.createElement("img");
+    image.src = URL.createObjectURL(file);
+    const avatar = document.getElementById("profile-avatar");
+    avatar.replaceChildren(image);
+  });
+  document.getElementById("theme-toggle").addEventListener("change", async (event) => {
+    document.body.classList.toggle("dark", event.target.checked);
+    const data = new FormData();
+    data.append("theme", event.target.checked ? "dark" : "light");
+    try {
+      await api("/api/profile", { method: "POST", body: data });
+    } catch (error) {
+      event.target.checked = !event.target.checked;
+      document.body.classList.toggle("dark", event.target.checked);
+      toast(error.message);
+    }
+  });
+  document.getElementById("logout-button").addEventListener("click", async () => {
+    try {
+      if (activePeer) await api(`/api/conversations/${encodeURIComponent(activePeer.id)}/leave`, { method: "POST" });
+      await api("/api/logout", { method: "POST" });
+      window.location.reload();
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+  document.getElementById("back-to-list").addEventListener("click", closeChat);
+  document.querySelectorAll("[data-call]").forEach((button) => button.addEventListener("click", () => {
+    toast("Browser audio/video calling isn't available in this frontend yet.");
+  }));
+  document.getElementById("chat-more").addEventListener("click", () => {
+    toast("Messages in this conversation disappear after both people leave.");
+  });
+
+  window.addEventListener("pagehide", () => {
+    if (!activePeer) return;
+    fetch(`/api/conversations/${encodeURIComponent(activePeer.id)}/leave`, {
+      method: "POST",
+      keepalive: true,
+      headers: { "X-CSRF-Token": config.csrf },
+    }).catch(() => {});
+  });
+
+  buildEmojiPanel();
+  loadProfileAvatar();
+  loadContacts();
+  window.setInterval(() => {
+    if (activePeer) refreshConversation();
+    else loadContacts();
+  }, 4000);
+})();

@@ -4,8 +4,10 @@ How a call works (simple version):
   1. Caller starts a call      -> a row in the `calls` table with status 'ringing'.
   2. Callee's app notices it   -> shows Accept / Reject (visual only, no sound).
   3. Callee accepts            -> status becomes 'active'.
-  4. Each user's browser connects to this server with WebRTC (streamlit-webrtc).
+  4. A browser WebRTC component connects to this server.
   5. The server passes each user's audio/video to the other user (RELAY below).
+
+The Flask frontend does not currently wire these media callbacks into a call UI.
 """
 import os
 import threading
@@ -30,15 +32,8 @@ PROFILES = {
 
 # ---------------------------------------------------------------- network settings
 def _setting(name, default=""):
-    """Read a setting from Streamlit secrets first, then environment variables."""
-    value = None
-    try:
-        import streamlit as st
-
-        value = st.secrets.get(name)
-    except Exception:
-        value = None
-    return str(value or os.environ.get(name) or default)
+    """Read call network settings from environment variables."""
+    return str(os.environ.get(name) or default)
 
 
 def get_rtc_configuration():
