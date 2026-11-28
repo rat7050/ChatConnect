@@ -1,0 +1,5 @@
+streamlit>=1.43
+streamlit-webrtc>=0.60
+emoji>=2.14,<3
+numpy
+# "av" and "aiortc" are installed automatically by streamlit-webrtc
