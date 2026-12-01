@@ -31,7 +31,7 @@ Create an account with a display name, a 3-20 character username, and a password
 
 Messages are marked as seen when the recipient opens the conversation. Viewed messages are removed when either person leaves the chat; unseen messages remain available for offline delivery. Files and reactions are removed with their messages.
 
-The chat list and conversation header show whether a user is online. While composing a message, the other participant sees a temporary typing indicator.
+The chat list and conversation header show whether a user is online. While composing a message, the other participant sees a temporary typing indicator. You can delete your own messages from their message actions; attached files and reactions are deleted with them.
 
 Audio/video calls use browser WebRTC with database-backed signaling. Media travels directly between the two browsers; the Flask server does not relay call audio or video. Calls require HTTPS and microphone/camera permission. STUN is configured by default; a TURN server may be needed on restrictive networks.
 

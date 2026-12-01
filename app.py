@@ -414,6 +414,16 @@ def set_reaction(message_id):
     return jsonify({"ok": True})
 
 
+@app.delete("/api/messages/<message_id>")
+def delete_message(message_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    if not messaging.delete_message(user["id"], message_id):
+        return _json_error("You can only delete your own messages.", 404)
+    return jsonify({"ok": True})
+
+
 @app.get("/api/avatar/<user_id>")
 def get_avatar(user_id):
     if _current_user() is None:

@@ -227,6 +227,16 @@ def send_file(sender_id, receiver_id, name, mime, data, reply_to_id=None):
 
 
 # ---------------------------------------------------------------- deletion
+def delete_message(user_id, message_id):
+    """Delete one of the user's messages and its reactions or attachment."""
+    with get_conn() as conn:
+        cursor = conn.execute(
+            "DELETE FROM messages WHERE id = ? AND sender_id = ?",
+            (message_id, user_id),
+        )
+        return cursor.rowcount > 0
+
+
 def _sweep(conn):
     """Delete viewed messages when nobody has the chat open, including after presence expires."""
     conn.execute("DELETE FROM presence WHERE last_seen < ?", (time.time() - PRESENCE_TIMEOUT,))

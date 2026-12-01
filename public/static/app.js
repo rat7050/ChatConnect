@@ -147,6 +147,18 @@
     }
   }
 
+  async function deleteMessage(messageId) {
+    if (!window.confirm("Delete this message?")) return;
+    try {
+      await api(`/api/messages/${encodeURIComponent(messageId)}`, { method: "DELETE" });
+      if (replyTo?.id === messageId) closeReply();
+      await refreshConversation();
+      await loadContacts();
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
   function closeReply() {
     replyTo = null;
     contextBar.classList.add("hidden");
@@ -343,7 +355,7 @@
     return `<article class="${rowClass}" data-message-id="${escapeHtml(message.id)}">
       <div class="message-content"><div class="bubble">${quote}<div class="message-body">${body}</div><span class="bubble-meta">${escapeHtml(time)}${ticks}</span></div>
       ${reactionMarkup(message)}
-      <div class="message-actions"><button class="message-action" data-reply-message="${escapeHtml(message.id)}">↩ Reply</button><button class="message-action" data-open-reactions="${escapeHtml(message.id)}">☺ React</button></div></div>
+      <div class="message-actions"><button class="message-action" data-reply-message="${escapeHtml(message.id)}">↩ Reply</button><button class="message-action" data-open-reactions="${escapeHtml(message.id)}">☺ React</button>${mine ? `<button class="message-action message-delete-action" data-delete-message="${escapeHtml(message.id)}">🗑 Delete</button>` : ""}</div></div>
     </article>`;
   }
 
@@ -544,6 +556,11 @@
   });
 
   messageArea.addEventListener("click", (event) => {
+    const deleteButton = event.target.closest("[data-delete-message]");
+    if (deleteButton) {
+      deleteMessage(deleteButton.dataset.deleteMessage);
+      return;
+    }
     const replyButton = event.target.closest("[data-reply-message]");
     if (replyButton) {
       const message = currentMessages.find((item) => item.id === replyButton.dataset.replyMessage);

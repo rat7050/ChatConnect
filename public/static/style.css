@@ -184,6 +184,7 @@ button { color: inherit; }
 .message-row.mine .message-actions { justify-content: flex-end; }
 .message-action { border: 0; padding: 3px 5px; border-radius: 5px; background: #fffdf9; color: #809087; font-size: 9px; cursor: pointer; }
 .message-action:hover { color: var(--green-dark); }
+.message-delete-action:hover { color: #b8463b; }
 .empty-conversation { display: grid; place-content: center; height: 100%; color: #89958d; text-align: center; font-size: 11px; }
 .empty-conversation strong { margin-bottom: 8px; color: #50635a; font: 700 16px var(--display); }
 .typing-row { display: flex; align-items: flex-end; gap: 8px; margin: 12px 0 4px; }
