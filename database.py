@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS presence (
 CREATE TABLE IF NOT EXISTS user_status (
     user_id        TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     last_seen      REAL NOT NULL,
+    online_since   REAL,
     typing_peer_id TEXT REFERENCES users(id) ON DELETE SET NULL,
     typing_seen    REAL
 );
@@ -193,6 +194,7 @@ def init_db():
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS file_data BYTEA",
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS viewed_at TEXT",
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_id TEXT",
+            "ALTER TABLE user_status ADD COLUMN IF NOT EXISTS online_since DOUBLE PRECISION",
             "ALTER TABLE calls ADD COLUMN IF NOT EXISTS offer TEXT",
             "ALTER TABLE calls ADD COLUMN IF NOT EXISTS answer TEXT",
             "ALTER TABLE calls ADD COLUMN IF NOT EXISTS caller_candidates TEXT NOT NULL DEFAULT '[]'",
@@ -250,6 +252,9 @@ def init_db():
                       ("callee_candidates", "TEXT NOT NULL DEFAULT '[]'")]:
         if name not in have_calls:
             conn.execute(f"ALTER TABLE calls ADD COLUMN {name} {ddl}")
+    have_status = {row[1] for row in conn.execute("PRAGMA table_info(user_status)")}
+    if "online_since" not in have_status:
+        conn.execute("ALTER TABLE user_status ADD COLUMN online_since REAL")
     # Clear legacy About values; the application no longer stores this field.
     have_usr = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
     if "about" in have_usr:

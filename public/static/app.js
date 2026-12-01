@@ -100,6 +100,12 @@
     return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(date);
   }
 
+  function onlineSince(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "" : timeFormatter.format(date);
+  }
+
   function filteredContacts() {
     return contacts.filter((contact) => {
       if (activeFilter === "unread" && !contact.unread) return false;
@@ -126,8 +132,11 @@
       const unread = Number(contact.unread) > 0
         ? `<span class="unread-badge">${Number(contact.unread) > 99 ? "99+" : Number(contact.unread)}</span>` : "";
       const online = Boolean(contact.online);
+      const onlineLabel = online
+        ? `Online${onlineSince(contact.online_since) ? ` since ${onlineSince(contact.online_since)}` : ""}`
+        : "Offline";
       return `<button class="contact-row${selected}" data-peer-id="${escapeHtml(contact.id)}">
-        <span class="contact-avatar-wrap">${avatarHtml(name, contact.username)}<span class="online-indicator${online ? " online" : ""}" title="${online ? "Online" : "Offline"}"></span></span>
+        <span class="contact-avatar-wrap">${avatarHtml(name, contact.username)}<span class="online-indicator${online ? " online" : ""}" title="${escapeHtml(onlineLabel)}"></span></span>
         <span class="contact-info">
           <span class="contact-main"><span class="contact-name">${escapeHtml(name)}</span><time class="contact-time">${escapeHtml(readableDate(contact.last_at))}</time></span>
           <span class="contact-preview-row"><span class="contact-preview">${escapeHtml(preview)}</span>${unread}</span>
@@ -170,7 +179,8 @@
     const typing = Boolean(peerStatus?.typing);
     const online = Boolean(peerStatus?.online);
     peerIsTyping = typing;
-    chatSubtitle.textContent = typing ? "typing…" : online ? "Online" : "Offline";
+    const since = onlineSince(peerStatus?.online_since);
+    chatSubtitle.textContent = typing ? "typing…" : online ? `Online${since ? ` since ${since}` : ""}` : "Offline";
     chatSubtitle.classList.toggle("typing", typing);
     chatSubtitle.classList.toggle("online", online && !typing);
     renderTypingIndicator();

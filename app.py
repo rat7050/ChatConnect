@@ -296,7 +296,10 @@ def contacts():
     if user is None:
         return _json_error("Please log in again.", 401)
     messaging.mark_delivered(user["id"])
-    fields = ("id", "username", "display_name", "online", "is_contact", "last_at", "unread", "last_preview")
+    fields = (
+        "id", "username", "display_name", "online", "online_since", "is_contact",
+        "last_at", "unread", "last_preview",
+    )
     results = messaging.list_contacts(user["id"], request.args.get("q", ""))
     return jsonify([{key: contact[key] for key in fields} for contact in results])
 

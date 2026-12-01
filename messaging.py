@@ -363,6 +363,15 @@ def update_user_status(user_id, peer_id=None, typing=False):
     """Refresh online status and, when requested, typing status for an open conversation."""
     now = time.time()
     with get_conn() as conn:
+        previous = conn.execute(
+            "SELECT last_seen, online_since FROM user_status WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        online_since = (
+            previous["online_since"]
+            if previous and previous["online_since"] and previous["last_seen"] >= now - PRESENCE_TIMEOUT
+            else now
+        )
         if typing:
             open_chat = conn.execute(
                 "SELECT 1 FROM presence WHERE user_id = ? AND peer_id = ? AND last_seen >= ?",
@@ -371,10 +380,11 @@ def update_user_status(user_id, peer_id=None, typing=False):
             if open_chat is None:
                 return False
         conn.execute(
-            "INSERT INTO user_status (user_id, last_seen, typing_peer_id, typing_seen) VALUES (?,?,?,?) "
+            "INSERT INTO user_status (user_id, last_seen, online_since, typing_peer_id, typing_seen) VALUES (?,?,?,?,?) "
             "ON CONFLICT(user_id) DO UPDATE SET last_seen = excluded.last_seen, "
+            "online_since = excluded.online_since, "
             "typing_peer_id = excluded.typing_peer_id, typing_seen = excluded.typing_seen",
-            (user_id, now, peer_id if typing else None, now if typing else None),
+            (user_id, now, online_since, peer_id if typing else None, now if typing else None),
         )
     return True
 
@@ -384,7 +394,7 @@ def get_user_status(user_id, peer_id):
     now = time.time()
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT last_seen, typing_peer_id, typing_seen FROM user_status WHERE user_id = ?",
+            "SELECT last_seen, online_since, typing_peer_id, typing_seen FROM user_status WHERE user_id = ?",
             (peer_id,),
         ).fetchone()
     online = bool(row and row["last_seen"] >= now - PRESENCE_TIMEOUT)
@@ -392,7 +402,11 @@ def get_user_status(user_id, peer_id):
         online and row["typing_peer_id"] == user_id and row["typing_seen"]
         and row["typing_seen"] >= now - TYPING_TIMEOUT
     )
-    return {"online": online, "typing": typing}
+    online_since = (
+        datetime.fromtimestamp(row["online_since"], timezone.utc).isoformat(timespec="seconds")
+        if online and row and row["online_since"] else None
+    )
+    return {"online": online, "online_since": online_since, "typing": typing}
 
 
 def clear_user_status(user_id):
@@ -434,7 +448,7 @@ def list_contacts(user_id, search=""):
         _sweep(conn)
         rows = conn.execute(
             "SELECT u.id, u.username, u.display_name, "
-            " COALESCE(s.last_seen >= :online_cutoff, FALSE) AS online, "
+            " COALESCE(s.last_seen >= :online_cutoff, FALSE) AS online, s.online_since, "
             " c.peer_id IS NOT NULL AS is_contact, c.last_activity AS last_at, "
             " (SELECT COUNT(*) FROM messages m WHERE m.sender_id = u.id AND m.receiver_id = :me "
             "  AND m.viewed_at IS NULL) AS unread, "
