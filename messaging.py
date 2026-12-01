@@ -558,7 +558,8 @@ def get_reactions(message_ids):
     marks = ",".join("?" * len(message_ids))
     with get_conn() as conn:
         rows = conn.execute(
-            f"SELECT message_id, user_id, emoji FROM reactions WHERE message_id IN ({marks})", list(message_ids)
+            f"SELECT message_id, user_id, emoji FROM reactions WHERE message_id IN ({marks})",
+            tuple(message_ids),
         ).fetchall()
     for r in rows:
         entry = result.setdefault(r["message_id"], {"counts": {}, "by_user": {}})
