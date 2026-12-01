@@ -30,6 +30,7 @@
   let typingPeerId = null;
   let typingUntil = 0;
   let lastTypingSentAt = 0;
+  let peerIsTyping = false;
   let typingTimer;
   let presenceHeartbeatBusy = false;
   let lastPresenceHeartbeatError = "";
@@ -155,9 +156,31 @@
     if (!activePeer) return;
     const typing = Boolean(peerStatus?.typing);
     const online = Boolean(peerStatus?.online);
+    peerIsTyping = typing;
     chatSubtitle.textContent = typing ? "typing…" : online ? "Online" : "Offline";
     chatSubtitle.classList.toggle("typing", typing);
     chatSubtitle.classList.toggle("online", online && !typing);
+    renderTypingIndicator();
+  }
+
+  function renderTypingIndicator() {
+    const indicator = messageArea.querySelector("#typing-indicator");
+    if (!activePeer || !peerIsTyping) {
+      indicator?.remove();
+      return;
+    }
+    if (indicator) return;
+    const nearBottom = messageArea.scrollHeight - messageArea.scrollTop - messageArea.clientHeight < 110;
+    const peerName = activePeer.display_name || activePeer.username;
+    const avatar = avatarHtml(peerName, activePeer.username, "avatar typing-avatar");
+    messageArea.insertAdjacentHTML("beforeend", `
+      <div class="typing-row" id="typing-indicator" role="status" aria-label="${escapeHtml(peerName)} is typing">
+        ${avatar}
+        <span class="typing-bubble" aria-hidden="true">
+          <span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span>
+        </span>
+      </div>`);
+    if (nearBottom) messageArea.scrollTop = messageArea.scrollHeight;
   }
 
   async function refreshPeerStatus() {
@@ -328,6 +351,7 @@
     currentMessages = messages;
     if (!messages.length) {
       messageArea.innerHTML = `<div class="empty-conversation"><strong>A good chat starts with hello.</strong>Send a message, emoji, or little sticker.</div>`;
+      renderTypingIndicator();
       return;
     }
     let previousDay = null;
@@ -342,6 +366,7 @@
       html += renderMessage(message);
     }
     messageArea.innerHTML = html;
+    renderTypingIndicator();
     if (shouldScroll || nearBottom) messageArea.scrollTop = messageArea.scrollHeight;
   }
 
@@ -377,6 +402,8 @@
     typingUntil = 0;
     typingPeerId = null;
     lastTypingSentAt = 0;
+    peerIsTyping = false;
+    renderTypingIndicator();
     lastPeerStatusError = "";
     chatSubtitle.textContent = "Offline";
     chatSubtitle.classList.remove("typing");
@@ -406,6 +433,8 @@
         .then(loadContacts).catch((error) => toast(error.message));
     }
     activePeer = null;
+    peerIsTyping = false;
+    renderTypingIndicator();
     currentMessages = [];
     closeReply();
     emojiPanel.classList.add("hidden");
