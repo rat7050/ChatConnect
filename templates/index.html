@@ -179,7 +179,8 @@
       rtcConfiguration: {{ rtc_configuration|tojson }},
       csrf: {{ csrf|tojson }},
       stickers: {{ stickers|tojson }},
-      quickEmoji: {{ quick_emoji|tojson }}
+      quickEmoji: {{ quick_emoji|tojson }},
+      maxFileBytes: {{ messaging_max_file_bytes|tojson }}
     };
   </script>
   <script src="{{ url_for('static', filename='calls.js') }}" defer></script>

@@ -19,7 +19,7 @@ import messaging
 import calling
 
 app = Flask(__name__, template_folder="templates", static_folder="public/static")
-app.config["MAX_CONTENT_LENGTH"] = messaging.MAX_FILE_BYTES + 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = messaging.MAX_FILE_BYTES + 512 * 1024
 SESSION_COOKIE = "chatconnect_session"
 CSRF_HEADER = "X-CSRF-Token"
 STICKERS = [{"id": key, "emoji": value[0], "label": value[1]}
@@ -46,6 +46,13 @@ def _csrf_for(token):
 
 def _json_error(message, status=400):
     return jsonify({"error": message}), status
+
+
+@app.errorhandler(413)
+def request_too_large(_error):
+    return _json_error(
+        f"Files must be {messaging.MAX_FILE_MB} MB or smaller on this server.", 413
+    )
 
 
 def _session_description(value, kind):
@@ -106,6 +113,7 @@ def home():
         csrf=_csrf_for(_session_token()) if user else "",
         stickers=STICKERS,
         quick_emoji=QUICK_EMOJI,
+        messaging_max_file_bytes=messaging.MAX_FILE_BYTES,
     )
 
 
@@ -472,11 +480,6 @@ def update_profile():
             return _json_error("Choose a valid theme.")
         db.update_theme(user["id"], theme)
     return jsonify({"ok": True})
-
-
-@app.errorhandler(413)
-def request_too_large(_error):
-    return _json_error("The upload is too large.", 413)
 
 
 @app.after_request

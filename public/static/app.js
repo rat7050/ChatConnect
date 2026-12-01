@@ -64,7 +64,12 @@
       window.location.reload();
       throw new Error("Please log in again.");
     }
-    if (!response.ok) throw new Error(result.error || "Something went wrong.");
+    if (!response.ok) {
+      const fallback = response.status === 413
+        ? `Files must be ${Math.round((config.maxFileBytes || 0) / (1024 * 1024))} MB or smaller.`
+        : "Something went wrong.";
+      throw new Error(result.error || fallback);
+    }
     return result;
   }
 
@@ -661,7 +666,12 @@
   input.addEventListener("blur", () => stopTyping());
   document.getElementById("attach-button").addEventListener("click", () => document.getElementById("file-input").click());
   document.getElementById("file-input").addEventListener("change", (event) => {
-    pendingFiles = [...pendingFiles, ...event.target.files];
+    const maxFileBytes = Number(config.maxFileBytes) || 0;
+    const accepted = [...event.target.files].filter((file) => file.size <= maxFileBytes);
+    if (accepted.length !== event.target.files.length) {
+      toast(`Files must be ${Math.round(maxFileBytes / (1024 * 1024))} MB or smaller.`);
+    }
+    pendingFiles = [...pendingFiles, ...accepted];
     event.target.value = "";
     renderAttachments();
   });
