@@ -247,8 +247,8 @@ button { color: inherit; }
 .call-controls { display: flex; flex-wrap: wrap; justify-content: center; gap: 9px; margin-top: 20px; }
 .call-backdrop.call-minimized .call-dialog { width: min(340px, calc(100vw - 24px)); margin-bottom: 78px; padding: 12px; pointer-events: auto; }
 .call-backdrop.call-minimized .call-header h2 { font-size: 13px; }
-.call-backdrop.call-minimized .call-header .eyebrow,
-.call-backdrop.call-minimized .call-video-stage { display: none; }
+.call-backdrop.call-minimized .call-header .eyebrow { display: none; }
+.call-backdrop.call-minimized .call-video-stage { display: block; width: min(100%, 240px); margin: 8px auto 0; }
 .call-backdrop.call-minimized .call-status { min-height: 0; margin: 7px 0 0; text-align: left; }
 .call-backdrop.call-minimized .call-controls { margin-top: 10px; }
 .call-backdrop.call-minimized #call-enable-media { display: none; }
