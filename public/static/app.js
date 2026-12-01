@@ -750,10 +750,10 @@
   }, 10000);
   window.setInterval(() => {
     if (activePeer) void refreshConversation();
-  }, 1000);
+  }, 500);
   window.setInterval(() => {
     void loadContacts();
-  }, 4000);
+  }, 1500);
   window.setInterval(() => {
     if (activePeer) void refreshPeerStatus();
   }, 1500);
