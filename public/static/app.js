@@ -27,6 +27,7 @@
   let emojiTab = "emoji";
   let sendingMessage = false;
   let conversationRefreshVersion = 0;
+  const refreshingConversations = new Set();
   let typingPeerId = null;
   let typingUntil = 0;
   let lastTypingSentAt = 0;
@@ -373,16 +374,20 @@
   async function refreshConversation(scroll = false) {
     if (!activePeer) return;
     const currentId = activePeer.id;
+    if (refreshingConversations.has(currentId)) return;
+    refreshingConversations.add(currentId);
     const refreshVersion = ++conversationRefreshVersion;
     try {
       const result = await api(`/api/conversations/${encodeURIComponent(currentId)}/open`, { method: "POST" });
       if (activePeer?.id === currentId && refreshVersion === conversationRefreshVersion) {
         updatePeerStatus(result.peer_status);
         renderMessages(result.messages, scroll);
-        await loadContacts();
+        if (scroll) await loadContacts();
       }
     } catch (error) {
       if (activePeer?.id === currentId && refreshVersion === conversationRefreshVersion) toast(error.message);
+    } finally {
+      refreshingConversations.delete(currentId);
     }
   }
 
@@ -727,8 +732,10 @@
     void sendPresenceHeartbeat();
   }, 10000);
   window.setInterval(() => {
-    if (activePeer) refreshConversation();
-    else loadContacts();
+    if (activePeer) void refreshConversation();
+  }, 1000);
+  window.setInterval(() => {
+    void loadContacts();
   }, 4000);
   window.setInterval(() => {
     if (activePeer) void refreshPeerStatus();
