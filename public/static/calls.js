@@ -7,6 +7,7 @@
   const remoteVideo = document.getElementById("remote-video");
   const localVideo = document.getElementById("local-video");
   const acceptButton = document.getElementById("call-accept");
+  const minimizeButton = document.getElementById("call-minimize");
   const enableMediaButton = document.getElementById("call-enable-media");
   const muteButton = document.getElementById("call-mute");
   const cameraButton = document.getElementById("call-camera");
@@ -44,8 +45,16 @@
     overlay.classList.toggle("hidden", !visible);
   }
 
+  function setCallMinimized(minimized) {
+    overlay.classList.toggle("call-minimized", minimized);
+    overlay.setAttribute("aria-modal", String(!minimized));
+    minimizeButton.textContent = minimized ? "Return to call" : "Chat during call";
+    minimizeButton.setAttribute("aria-label", minimized ? "Return to call" : "Continue chatting during call");
+  }
+
   function setCallButtons({ incoming = false, active = false, video = false } = {}) {
     acceptButton.classList.toggle("hidden", !incoming);
+    minimizeButton.classList.toggle("hidden", !active);
     muteButton.classList.toggle("hidden", !active);
     cameraButton.classList.toggle("hidden", !active || !video);
     videoStage.classList.toggle("hidden", !video);
@@ -61,6 +70,7 @@
     remoteAudio.srcObject = null;
     enableMediaButton.classList.add("hidden");
     session = null;
+    setCallMinimized(false);
     setCallButtons();
     setModalVisible(false);
   }
@@ -404,6 +414,10 @@
   });
   endButton.addEventListener("click", () => {
     void endCall();
+  });
+  minimizeButton.addEventListener("click", () => {
+    if (!session) return;
+    setCallMinimized(!overlay.classList.contains("call-minimized"));
   });
   muteButton.addEventListener("click", () => {
     const track = session?.localStream?.getAudioTracks()[0];
