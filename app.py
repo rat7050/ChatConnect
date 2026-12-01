@@ -101,7 +101,7 @@ def home():
     return render_template(
         "index.html",
         user=user,
-        app_asset_version=os.stat(os.path.join(app.static_folder, "app.js")).st_mtime_ns,
+        app_asset_version=os.environ.get("VERCEL_GIT_COMMIT_SHA") or str(os.path.getmtime(__file__)),
         rtc_configuration=calling.get_rtc_configuration() if user else None,
         csrf=_csrf_for(_session_token()) if user else "",
         stickers=STICKERS,
