@@ -118,10 +118,11 @@ REACTION_EMOJI_CATEGORIES = {
 }
 MAX_LENGTH = 1000
 if os.environ.get("VERCEL"):
-    MAX_FILE_MB = 18 if os.environ.get("VERCEL_SUPPORT_LARGE_REQUEST_BODY") == "1" else 4
+    MAX_FILE_MB = 18
 else:
     MAX_FILE_MB = 50
 MAX_FILE_BYTES = MAX_FILE_MB * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 3 * 1024 * 1024
 PRESENCE_TIMEOUT = 30  # seconds without a sign of life = the user has left the chat
 TYPING_TIMEOUT = 4  # seconds without a typing update = the user stopped typing
 
@@ -227,6 +228,100 @@ def send_file(sender_id, receiver_id, name, mime, data, reply_to_id=None):
     encrypted_data = crypto.encrypt_bytes(data, sender_id, receiver_id)
     return _insert(receiver_id, sender_id, kind="file", file_name=name, file_mime=mime,
                    file_size=len(data), file_data=encrypted_data, reply_to_id=reply_to_id)
+
+
+def create_file_upload(sender_id, receiver_id, name, mime, size, reply_to_id=None):
+    if sender_id == receiver_id:
+        return False, "You cannot message yourself.", None
+    if not isinstance(size, int) or not 0 < size <= MAX_FILE_BYTES:
+        return False, f"Files must be 1 byte-{MAX_FILE_MB} MB.", None
+    name = _clean_filename(name)
+    if not mime or not MIME_RE.match(mime) or mime == "application/octet-stream":
+        mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    upload_id = str(uuid.uuid4())
+    chunk_count = (size + UPLOAD_CHUNK_BYTES - 1) // UPLOAD_CHUNK_BYTES
+    with get_conn() as conn:
+        if conn.execute("SELECT 1 FROM users WHERE id = ?", (receiver_id,)).fetchone() is None:
+            return False, "That user does not exist.", None
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds")
+        conn.execute("DELETE FROM message_uploads WHERE created_at < ?", (cutoff,))
+        active = conn.execute(
+            "SELECT COUNT(*) AS count FROM message_uploads WHERE sender_id = ?", (sender_id,)
+        ).fetchone()["count"]
+        if active >= 3:
+            return False, "Too many unfinished uploads. Try sending again shortly.", None
+        conn.execute(
+            "INSERT INTO message_uploads "
+            "(id, sender_id, receiver_id, file_name, file_mime, file_size, chunk_count, reply_to_id, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (upload_id, sender_id, receiver_id, name, mime, size, chunk_count, reply_to_id, now_iso()),
+        )
+    return True, "", upload_id
+
+
+def store_file_upload_chunk(user_id, upload_id, chunk_index, data):
+    if not isinstance(data, bytes):
+        return False, "Invalid file data."
+    with get_conn() as conn:
+        upload = conn.execute(
+            "SELECT file_size, chunk_count FROM message_uploads WHERE id = ? AND sender_id = ?",
+            (upload_id, user_id),
+        ).fetchone()
+        if upload is None:
+            return False, "This upload is no longer available."
+        if not isinstance(chunk_index, int) or not 0 <= chunk_index < upload["chunk_count"]:
+            return False, "Invalid file chunk."
+        expected_size = min(
+            UPLOAD_CHUNK_BYTES, upload["file_size"] - chunk_index * UPLOAD_CHUNK_BYTES
+        )
+        if len(data) != expected_size:
+            return False, "The uploaded file chunk has an invalid size."
+        conn.execute(
+            "INSERT INTO message_upload_chunks (upload_id, chunk_index, chunk_data) VALUES (?,?,?) "
+            "ON CONFLICT(upload_id, chunk_index) DO UPDATE SET chunk_data = excluded.chunk_data",
+            (upload_id, chunk_index, data),
+        )
+    return True, ""
+
+
+def complete_file_upload(user_id, upload_id):
+    with get_conn() as conn:
+        upload = conn.execute(
+            "SELECT * FROM message_uploads WHERE id = ? AND sender_id = ?",
+            (upload_id, user_id),
+        ).fetchone()
+        if upload is None:
+            return False, "This upload is no longer available."
+        chunks = conn.execute(
+            "SELECT chunk_index, chunk_data FROM message_upload_chunks "
+            "WHERE upload_id = ? ORDER BY chunk_index",
+            (upload_id,),
+        ).fetchall()
+    if len(chunks) != upload["chunk_count"] or any(
+        chunk["chunk_index"] != index for index, chunk in enumerate(chunks)
+    ):
+        return False, "The file upload is incomplete. Please try again."
+    payload = b"".join(bytes(chunk["chunk_data"]) for chunk in chunks)
+    if len(payload) != upload["file_size"]:
+        return False, "The uploaded file size did not match. Please try again."
+    ok, error = send_file(
+        user_id, upload["receiver_id"], upload["file_name"], upload["file_mime"],
+        payload, reply_to_id=upload["reply_to_id"],
+    )
+    if not ok:
+        return False, error
+    with get_conn() as conn:
+        conn.execute(
+            "DELETE FROM message_uploads WHERE id = ? AND sender_id = ?", (upload_id, user_id)
+        )
+    return True, ""
+
+
+def cancel_file_upload(user_id, upload_id):
+    with get_conn() as conn:
+        conn.execute(
+            "DELETE FROM message_uploads WHERE id = ? AND sender_id = ?", (upload_id, user_id)
+        )
 
 
 # ---------------------------------------------------------------- deletion

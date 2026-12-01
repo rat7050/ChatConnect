@@ -518,6 +518,42 @@
     preview.classList.toggle("hidden", !pendingFiles.length);
   }
 
+  async function uploadFile(peerId, file, replyToId) {
+    let uploadId;
+    try {
+      const upload = await api(`/api/conversations/${encodeURIComponent(peerId)}/uploads`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: file.name,
+          mime: file.type || "application/octet-stream",
+          size: file.size,
+          reply_to_id: replyToId || null,
+        }),
+      });
+      uploadId = upload.upload_id;
+      const chunkSize = Number(upload.chunk_size);
+      if (!chunkSize) throw new Error("The server returned an invalid upload chunk size.");
+      for (let offset = 0, index = 0; offset < file.size; offset += chunkSize, index += 1) {
+        await api(`/api/uploads/${encodeURIComponent(uploadId)}/${index}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: file.slice(offset, offset + chunkSize),
+        });
+      }
+      await api(`/api/uploads/${encodeURIComponent(uploadId)}/complete`, { method: "POST" });
+    } catch (error) {
+      if (uploadId) {
+        try {
+          await api(`/api/uploads/${encodeURIComponent(uploadId)}`, { method: "DELETE" });
+        } catch (cleanupError) {
+          throw new Error(`${error.message} Temporary upload cleanup failed: ${cleanupError.message}`);
+        }
+      }
+      throw error;
+    }
+  }
+
   async function submitMessage(event) {
     event.preventDefault();
     if (!activePeer || sendingMessage) return;
@@ -527,26 +563,44 @@
     stopTyping(peerId);
     const submittedFiles = [...pendingFiles];
     const submittedReplyId = replyTo?.id;
-    const payload = new FormData();
-    if (text) payload.append("text", text);
-    if (submittedReplyId) payload.append("reply_to_id", submittedReplyId);
-    submittedFiles.forEach((file) => payload.append("files", file));
     sendingMessage = true;
     sendButton.disabled = true;
     try {
-      const result = await api(`/api/conversations/${encodeURIComponent(peerId)}/messages`, { method: "POST", body: payload });
+      const result = { sent: 0, errors: [], text_sent: false, failed_file_indexes: [] };
+      if (text) {
+        const payload = new FormData();
+        payload.append("text", text);
+        if (submittedReplyId) payload.append("reply_to_id", submittedReplyId);
+        const textResult = await api(
+          `/api/conversations/${encodeURIComponent(peerId)}/messages`,
+          { method: "POST", body: payload },
+        );
+        result.sent += textResult.sent || 0;
+        result.text_sent = Boolean(textResult.text_sent);
+        result.errors.push(...(textResult.errors || []));
+      }
+      const sentFiles = new Set();
+      for (const [index, file] of submittedFiles.entries()) {
+        try {
+          await uploadFile(peerId, file, submittedReplyId);
+          result.sent += 1;
+          sentFiles.add(file);
+        } catch (error) {
+          result.errors.push(`${file.name}: ${error.message}`);
+          result.failed_file_indexes.push(index);
+        }
+      }
       if (activePeer?.id === peerId) {
         if (result.text_sent && input.value.trim() === text) {
           input.value = "";
           input.style.height = "36px";
         }
-        const failedFiles = new Set((result.failed_file_indexes || []).map((index) => submittedFiles[index]));
-        pendingFiles = pendingFiles.filter((file) => !submittedFiles.includes(file) || failedFiles.has(file));
+        pendingFiles = pendingFiles.filter((file) => !submittedFiles.includes(file) || !sentFiles.has(file));
         renderAttachments();
         if (!result.errors?.length && replyTo?.id === submittedReplyId) closeReply();
       }
       if (result.errors?.length) toast(result.errors.join(" · "));
-      if (activePeer?.id === peerId) await refreshConversation(true);
+      if (result.sent && activePeer?.id === peerId) await refreshConversation(true);
     } catch (error) {
       toast(error.message);
       if (activePeer?.id === peerId) await refreshConversation();

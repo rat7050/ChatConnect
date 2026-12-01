@@ -19,7 +19,7 @@ import messaging
 import calling
 
 app = Flask(__name__, template_folder="templates", static_folder="public/static")
-app.config["MAX_CONTENT_LENGTH"] = messaging.MAX_FILE_BYTES + 512 * 1024
+app.config["MAX_CONTENT_LENGTH"] = messaging.UPLOAD_CHUNK_BYTES + 512 * 1024
 SESSION_COOKIE = "chatconnect_session"
 CSRF_HEADER = "X-CSRF-Token"
 STICKERS = [{"id": key, "emoji": value[0], "label": value[1]}
@@ -388,6 +388,63 @@ def send_message(peer_id):
         "text_sent": text_sent,
         "failed_file_indexes": failed_file_indexes,
     }), (400 if not sent else 200)
+
+
+@app.post("/api/conversations/<peer_id>/uploads")
+def start_file_upload(peer_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    data = request.get_json(silent=True)
+    if (
+        not isinstance(data, dict)
+        or not set(data).issubset({"name", "mime", "size", "reply_to_id"})
+        or not isinstance(data.get("name"), str)
+        or not isinstance(data.get("mime"), str)
+        or not isinstance(data.get("size"), int)
+        or (data.get("reply_to_id") is not None and not isinstance(data.get("reply_to_id"), str))
+    ):
+        return _json_error("Invalid file upload.")
+    ok, error, upload_id = messaging.create_file_upload(
+        user["id"], peer_id, data["name"], data["mime"], data["size"],
+        reply_to_id=data.get("reply_to_id"),
+    )
+    if not ok:
+        return _json_error(error)
+    return jsonify({"upload_id": upload_id, "chunk_size": messaging.UPLOAD_CHUNK_BYTES}), 201
+
+
+@app.put("/api/uploads/<upload_id>/<int:chunk_index>")
+def put_file_upload_chunk(upload_id, chunk_index):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    ok, error = messaging.store_file_upload_chunk(
+        user["id"], upload_id, chunk_index, request.get_data(cache=False)
+    )
+    if not ok:
+        return _json_error(error)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/uploads/<upload_id>/complete")
+def finish_file_upload(upload_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    ok, error = messaging.complete_file_upload(user["id"], upload_id)
+    if not ok:
+        return _json_error(error)
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/uploads/<upload_id>")
+def cancel_file_upload(upload_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    messaging.cancel_file_upload(user["id"], upload_id)
+    return jsonify({"ok": True})
 
 
 @app.get("/api/files/<message_id>")

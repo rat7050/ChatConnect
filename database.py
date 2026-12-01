@@ -59,6 +59,23 @@ CREATE TABLE IF NOT EXISTS messages (
     reply_to_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_messages_receiver ON messages(receiver_id, sender_id);
+CREATE TABLE IF NOT EXISTS message_uploads (
+    id          TEXT PRIMARY KEY,
+    sender_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    receiver_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    file_name   TEXT NOT NULL,
+    file_mime   TEXT NOT NULL,
+    file_size   INTEGER NOT NULL,
+    chunk_count INTEGER NOT NULL,
+    reply_to_id TEXT,
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS message_upload_chunks (
+    upload_id   TEXT NOT NULL REFERENCES message_uploads(id) ON DELETE CASCADE,
+    chunk_index INTEGER NOT NULL,
+    chunk_data  BLOB NOT NULL,
+    PRIMARY KEY (upload_id, chunk_index)
+);
 CREATE TABLE IF NOT EXISTS conversations (
     user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     peer_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -146,6 +163,7 @@ _POSTGRES_SCHEMA = (
     )
     .replace("body        TEXT NOT NULL DEFAULT '',", "body        BYTEA NOT NULL DEFAULT ''::bytea,")
     .replace("file_data   BLOB,", "file_data   BYTEA,")
+    .replace("chunk_data  BLOB NOT NULL,", "chunk_data  BYTEA NOT NULL,")
     .replace(" REAL", " DOUBLE PRECISION")
     .replace(
         "id          INTEGER PRIMARY KEY AUTOINCREMENT,",
