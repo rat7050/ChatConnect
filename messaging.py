@@ -304,6 +304,9 @@ def open_conversation(user_id, peer_id):
         # Decrypt text bodies (sticker IDs are plain strings — decrypt_text handles that gracefully)
         if m["kind"] == "text":
             m["body"] = crypto.decrypt_text(m["body"], m["sender_id"], m["receiver_id"])
+        elif m["kind"] == "file":
+            # PostgreSQL returns the empty BYTEA body as bytes; it is not shown to clients.
+            m["body"] = ""
         if m["reply_to_id"]:
             if m["reply_kind"] == "text":
                 m["reply_preview"] = crypto.decrypt_text(
