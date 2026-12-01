@@ -117,7 +117,7 @@ REACTION_EMOJI_CATEGORIES = {
     name: tuple(_reaction_groups[name]) for name, _ in REACTION_CATEGORY_ICONS
 }
 MAX_LENGTH = 1000
-MAX_FILE_MB = 4 if os.environ.get("VERCEL") else 50
+MAX_FILE_MB = 18 if os.environ.get("VERCEL") else 50
 MAX_FILE_BYTES = MAX_FILE_MB * 1024 * 1024
 PRESENCE_TIMEOUT = 30  # seconds without a sign of life = the user has left the chat
 TYPING_TIMEOUT = 4  # seconds without a typing update = the user stopped typing
