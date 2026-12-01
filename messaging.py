@@ -402,11 +402,15 @@ def get_user_status(user_id, peer_id):
         online and row["typing_peer_id"] == user_id and row["typing_seen"]
         and row["typing_seen"] >= now - TYPING_TIMEOUT
     )
+    last_seen = (
+        datetime.fromtimestamp(row["last_seen"], timezone.utc).isoformat(timespec="seconds")
+        if row else None
+    )
     online_since = (
         datetime.fromtimestamp(row["online_since"], timezone.utc).isoformat(timespec="seconds")
         if online and row and row["online_since"] else None
     )
-    return {"online": online, "online_since": online_since, "typing": typing}
+    return {"online": online, "online_since": online_since, "last_seen": last_seen, "typing": typing}
 
 
 def clear_user_status(user_id):
@@ -448,7 +452,8 @@ def list_contacts(user_id, search=""):
         _sweep(conn)
         rows = conn.execute(
             "SELECT u.id, u.username, u.display_name, "
-            " COALESCE(s.last_seen >= :online_cutoff, FALSE) AS online, s.online_since, "
+            " COALESCE(s.last_seen >= :online_cutoff, FALSE) AS online, "
+            "s.online_since, s.last_seen AS status_last_seen, "
             " c.peer_id IS NOT NULL AS is_contact, c.last_activity AS last_at, "
             " (SELECT COUNT(*) FROM messages m WHERE m.sender_id = u.id AND m.receiver_id = :me "
             "  AND m.viewed_at IS NULL) AS unread, "

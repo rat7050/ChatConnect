@@ -106,6 +106,14 @@
     return Number.isNaN(date.getTime()) ? "" : timeFormatter.format(date);
   }
 
+  function lastSeenAt(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "" : new Intl.DateTimeFormat(undefined, {
+      month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+    }).format(date);
+  }
+
   function filteredContacts() {
     return contacts.filter((contact) => {
       if (activeFilter === "unread" && !contact.unread) return false;
@@ -134,7 +142,7 @@
       const online = Boolean(contact.online);
       const onlineLabel = online
         ? `Online${onlineSince(contact.online_since) ? ` since ${onlineSince(contact.online_since)}` : ""}`
-        : "Offline";
+        : `Offline${lastSeenAt(contact.status_last_seen) ? ` · Last online ${lastSeenAt(contact.status_last_seen)}` : ""}`;
       return `<button class="contact-row${selected}" data-peer-id="${escapeHtml(contact.id)}">
         <span class="contact-avatar-wrap">${avatarHtml(name, contact.username)}<span class="online-indicator${online ? " online" : ""}" title="${escapeHtml(onlineLabel)}"></span></span>
         <span class="contact-info">
@@ -180,7 +188,12 @@
     const online = Boolean(peerStatus?.online);
     peerIsTyping = typing;
     const since = onlineSince(peerStatus?.online_since);
-    chatSubtitle.textContent = typing ? "typing…" : online ? `Online${since ? ` since ${since}` : ""}` : "Offline";
+    const lastSeen = lastSeenAt(peerStatus?.last_seen);
+    chatSubtitle.textContent = typing
+      ? "typing…"
+      : online
+        ? `Online${since ? ` since ${since}` : ""}`
+        : `Offline${lastSeen ? ` · Last online ${lastSeen}` : ""}`;
     chatSubtitle.classList.toggle("typing", typing);
     chatSubtitle.classList.toggle("online", online && !typing);
     renderTypingIndicator();
