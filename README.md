@@ -31,7 +31,7 @@ Create an account with a display name, a 3-20 character username, and a password
 
 Messages are marked as seen when the recipient opens the conversation. Viewed messages are removed when either person leaves the chat; unseen messages remain available for offline delivery. Files and reactions are removed with their messages.
 
-The chat list and conversation header show whether a user is online and when their current online session started. While composing a message, the other participant sees a temporary typing indicator. You can delete your own messages from their message actions; attached files and reactions are deleted with them. Local installs support attachments up to 50 MB; the Vercel deployment limits each attachment to 18 MB to fit its request limit.
+The chat list and conversation header show whether a user is online and when their current online session started. While composing a message, the other participant sees a temporary typing indicator. You can delete your own messages from their message actions; attached files and reactions are deleted with them. Local installs support attachments up to 50 MB. Vercel supports 4 MB by default; enabling `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1` with 4 GB function memory raises the app limit to 18 MB.
 
 Audio/video calls use browser WebRTC with database-backed signaling. Media travels directly between the two browsers; the Flask server does not relay call audio or video. Calls require HTTPS and microphone/camera permission. STUN is configured by default; a TURN server may be needed on restrictive networks.
 
