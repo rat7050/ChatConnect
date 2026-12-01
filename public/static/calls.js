@@ -7,6 +7,7 @@
   const remoteVideo = document.getElementById("remote-video");
   const localVideo = document.getElementById("local-video");
   const acceptButton = document.getElementById("call-accept");
+  const enableMediaButton = document.getElementById("call-enable-media");
   const muteButton = document.getElementById("call-mute");
   const cameraButton = document.getElementById("call-camera");
   const endButton = document.getElementById("call-end");
@@ -58,6 +59,7 @@
     remoteVideo.srcObject = null;
     localVideo.srcObject = null;
     remoteAudio.srcObject = null;
+    enableMediaButton.classList.add("hidden");
     session = null;
     setCallButtons();
     setModalVisible(false);
@@ -109,10 +111,16 @@
       const stream = event.streams[0] || new MediaStream([event.track]);
       if (session.kind === "video") {
         remoteVideo.srcObject = stream;
-        void remoteVideo.play().catch(() => {});
+        void remoteVideo.play().then(() => enableMediaButton.classList.add("hidden")).catch(() => {
+          enableMediaButton.classList.remove("hidden");
+          setStatus("Playback was blocked. Tap Enable call media to continue.");
+        });
       } else {
         remoteAudio.srcObject = stream;
-        void remoteAudio.play().catch(() => setStatus("Tap the page to enable call audio."));
+        void remoteAudio.play().then(() => enableMediaButton.classList.add("hidden")).catch(() => {
+          enableMediaButton.classList.remove("hidden");
+          setStatus("Playback was blocked. Tap Enable call media to hear the call.");
+        });
       }
     };
     peerConnection.onconnectionstatechange = () => {
@@ -301,6 +309,7 @@
   function showTerminalCall(message) {
     if (session?.terminalHandled) return;
     if (session) session.terminalHandled = true;
+    enableMediaButton.classList.add("hidden");
     setStatus(message);
     setCallButtons();
     setTimeout(() => {
@@ -381,6 +390,17 @@
 
   acceptButton.addEventListener("click", () => {
     void acceptIncoming();
+  });
+  enableMediaButton.addEventListener("click", async () => {
+    const media = session?.kind === "video" ? remoteVideo : remoteAudio;
+    if (!media?.srcObject) return;
+    try {
+      await media.play();
+      enableMediaButton.classList.add("hidden");
+      setStatus("Call media enabled.");
+    } catch (error) {
+      setStatus(`Could not enable call media: ${error.message}`);
+    }
   });
   endButton.addEventListener("click", () => {
     void endCall();

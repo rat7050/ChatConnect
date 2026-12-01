@@ -86,6 +86,12 @@ CREATE TABLE IF NOT EXISTS presence (
     peer_id   TEXT NOT NULL,
     last_seen REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS user_status (
+    user_id        TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    last_seen      REAL NOT NULL,
+    typing_peer_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    typing_seen    REAL
+);
 CREATE TABLE IF NOT EXISTS calls (
     id          TEXT PRIMARY KEY,
     caller_id   TEXT NOT NULL REFERENCES users(id),

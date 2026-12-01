@@ -120,6 +120,7 @@ MAX_LENGTH = 1000
 MAX_FILE_MB = 50
 MAX_FILE_BYTES = MAX_FILE_MB * 1024 * 1024
 PRESENCE_TIMEOUT = 30  # seconds without a sign of life = the user has left the chat
+TYPING_TIMEOUT = 4  # seconds without a typing update = the user stopped typing
 
 # Stickers: id -> (big emoji, label). Anyone can also send an image file as a custom sticker.
 STICKERS = {
@@ -313,6 +314,11 @@ def leave_chat(user_id, peer_id):
     """Delete viewed messages in this conversation when either user leaves."""
     with get_conn() as conn:
         conn.execute("DELETE FROM presence WHERE user_id = ? AND peer_id = ?", (user_id, peer_id))
+        conn.execute(
+            "UPDATE user_status SET typing_peer_id = NULL, typing_seen = NULL "
+            "WHERE user_id = ? AND typing_peer_id = ?",
+            (user_id, peer_id),
+        )
         _delete_viewed_messages(
             conn,
             "(sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)",
@@ -325,6 +331,10 @@ def leave_all_chats(user_id):
     """Remove this user's presence and delete their viewed messages from all chats."""
     with get_conn() as conn:
         conn.execute("DELETE FROM presence WHERE user_id = ?", (user_id,))
+        conn.execute(
+            "UPDATE user_status SET typing_peer_id = NULL, typing_seen = NULL WHERE user_id = ?",
+            (user_id,),
+        )
         _delete_viewed_messages(
             conn,
             "sender_id = ? OR receiver_id = ?",
@@ -337,6 +347,47 @@ def touch_presence(user_id):
     """Keeps the chat 'open' while the user is busy with a call."""
     with get_conn() as conn:
         conn.execute("UPDATE presence SET last_seen = ? WHERE user_id = ?", (time.time(), user_id))
+
+
+def update_user_status(user_id, peer_id=None, typing=False):
+    """Refresh online status and, when requested, typing status for an open conversation."""
+    now = time.time()
+    with get_conn() as conn:
+        if typing:
+            open_chat = conn.execute(
+                "SELECT 1 FROM presence WHERE user_id = ? AND peer_id = ? AND last_seen >= ?",
+                (user_id, peer_id, now - PRESENCE_TIMEOUT),
+            ).fetchone()
+            if open_chat is None:
+                return False
+        conn.execute(
+            "INSERT INTO user_status (user_id, last_seen, typing_peer_id, typing_seen) VALUES (?,?,?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET last_seen = excluded.last_seen, "
+            "typing_peer_id = excluded.typing_peer_id, typing_seen = excluded.typing_seen",
+            (user_id, now, peer_id if typing else None, now if typing else None),
+        )
+    return True
+
+
+def get_user_status(user_id, peer_id):
+    """Return whether the peer is online and typing in this user's open conversation."""
+    now = time.time()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT last_seen, typing_peer_id, typing_seen FROM user_status WHERE user_id = ?",
+            (peer_id,),
+        ).fetchone()
+    online = bool(row and row["last_seen"] >= now - PRESENCE_TIMEOUT)
+    typing = bool(
+        online and row["typing_peer_id"] == user_id and row["typing_seen"]
+        and row["typing_seen"] >= now - TYPING_TIMEOUT
+    )
+    return {"online": online, "typing": typing}
+
+
+def clear_user_status(user_id):
+    with get_conn() as conn:
+        conn.execute("DELETE FROM user_status WHERE user_id = ?", (user_id,))
 
 
 def get_file(user_id, message_id):
@@ -373,6 +424,7 @@ def list_contacts(user_id, search=""):
         _sweep(conn)
         rows = conn.execute(
             "SELECT u.id, u.username, u.display_name, "
+            " COALESCE(s.last_seen >= :online_cutoff, FALSE) AS online, "
             " c.peer_id IS NOT NULL AS is_contact, c.last_activity AS last_at, "
             " (SELECT COUNT(*) FROM messages m WHERE m.sender_id = u.id AND m.receiver_id = :me "
             "  AND m.viewed_at IS NULL) AS unread, "
@@ -388,14 +440,15 @@ def list_contacts(user_id, search=""):
             "  WHERE (m2.sender_id = u.id AND m2.receiver_id = :me) "
             "     OR (m2.sender_id = :me AND m2.receiver_id = u.id) "
             "  ORDER BY m2.created_at DESC, m2.id DESC LIMIT 1) AS last_sender "
-            + source + "WHERE " + where
+            + source + "LEFT JOIN user_status s ON s.user_id = u.id WHERE " + where
             + " ORDER BY c.last_activity DESC NULLS LAST, unread DESC, LOWER(u.username) LIMIT 50",
-            params,
+            params | {"online_cutoff": time.time() - PRESENCE_TIMEOUT},
         ).fetchall()
 
     result = []
     for r in rows:
         c = dict(r)
+        c["online"] = bool(c["online"])
         # Decrypt last message body if it's a text kind
         preview = ""
         if c["last_kind"] == "text" and c["last_body"]:

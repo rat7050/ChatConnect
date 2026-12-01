@@ -101,6 +101,7 @@ def home():
     return render_template(
         "index.html",
         user=user,
+        app_asset_version=os.stat(os.path.join(app.static_folder, "app.js")).st_mtime_ns,
         rtc_configuration=calling.get_rtc_configuration() if user else None,
         csrf=_csrf_for(_session_token()) if user else "",
         stickers=STICKERS,
@@ -142,6 +143,7 @@ def logout():
     user = _current_user()
     if user:
         messaging.leave_all_chats(user["id"])
+        messaging.clear_user_status(user["id"])
         calling.end_all_calls(user["id"])
         db.delete_session(_session_token())
     response = jsonify({"ok": True})
@@ -256,13 +258,45 @@ def call_heartbeat(call_id):
     return jsonify({"ok": True})
 
 
+@app.post("/api/presence")
+def update_presence():
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _json_error("Invalid presence update.")
+    peer_id = data.get("peer_id")
+    typing = data.get("typing", False)
+    if (
+        not set(data).issubset({"peer_id", "typing"})
+        or (peer_id is not None and (not isinstance(peer_id, str) or not peer_id))
+        or not isinstance(typing, bool)
+        or (typing and not peer_id)
+    ):
+        return _json_error("Invalid presence update.")
+    if not messaging.update_user_status(user["id"], peer_id, typing):
+        return _json_error("Open this conversation before sending typing status.", 409)
+    return jsonify({"ok": True})
+
+
+@app.get("/api/presence/<peer_id>")
+def get_presence(peer_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    if peer_id == user["id"] or db.get_user(peer_id) is None:
+        return _json_error("That user does not exist.", 404)
+    return jsonify(messaging.get_user_status(user["id"], peer_id))
+
+
 @app.get("/api/contacts")
 def contacts():
     user = _current_user()
     if user is None:
         return _json_error("Please log in again.", 401)
     messaging.mark_delivered(user["id"])
-    fields = ("id", "username", "display_name", "is_contact", "last_at", "unread", "last_preview")
+    fields = ("id", "username", "display_name", "online", "is_contact", "last_at", "unread", "last_preview")
     results = messaging.list_contacts(user["id"], request.args.get("q", ""))
     return jsonify([{key: contact[key] for key in fields} for contact in results])
 
@@ -286,7 +320,7 @@ def open_conversation(peer_id):
         message["reactions"] = reactions.get(message["id"], {"counts": {}, "by_user": {}})
     return jsonify({"messages": [{key: message.get(key) for key in fields} | {
         "reactions": message["reactions"],
-    } for message in messages]})
+    } for message in messages], "peer_status": messaging.get_user_status(user["id"], peer_id)})
 
 
 @app.post("/api/conversations/<peer_id>/leave")

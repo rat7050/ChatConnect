@@ -66,7 +66,7 @@
           <h1>Chats</h1>
           <p>Good conversations, right here.</p>
         </div>
-        <span class="online-indicator" title="Connected"></span>
+        <span class="online-indicator online" title="Connected"></span>
       </div>
       <div class="search-wrap">
         <span class="search-icon">⌕</span>
@@ -146,6 +146,7 @@
       </div>
       <div class="call-controls">
         <button class="button button-quiet hidden" id="call-accept" type="button">Answer</button>
+        <button class="button button-quiet hidden" id="call-enable-media" type="button">Enable call media</button>
         <button class="button button-quiet hidden" id="call-mute" type="button">Mute</button>
         <button class="button button-quiet hidden" id="call-camera" type="button">Turn camera off</button>
         <button class="button call-end" id="call-end" type="button">End call</button>
@@ -181,7 +182,7 @@
     };
   </script>
   <script src="{{ url_for('static', filename='calls.js') }}" defer></script>
-  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='app.js', v=app_asset_version) }}" defer></script>
 {% endif %}
 {% if not user %}
   <script src="{{ url_for('static', filename='auth.js') }}" defer></script>

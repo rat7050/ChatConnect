@@ -6,6 +6,7 @@
   const searchWrap = document.querySelector(".search-wrap");
   const welcome = document.getElementById("welcome-screen");
   const chatScreen = document.getElementById("chat-screen");
+  const chatSubtitle = document.getElementById("peer-handle");
   const messageArea = document.getElementById("message-area");
   const input = document.getElementById("message-input");
   const sendButton = document.querySelector(".send-button");
@@ -26,6 +27,14 @@
   let emojiTab = "emoji";
   let sendingMessage = false;
   let conversationRefreshVersion = 0;
+  let typingPeerId = null;
+  let typingUntil = 0;
+  let lastTypingSentAt = 0;
+  let typingTimer;
+  let presenceHeartbeatBusy = false;
+  let lastPresenceHeartbeatError = "";
+  let peerStatusPolling = false;
+  let lastPeerStatusError = "";
 
   const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -114,8 +123,9 @@
       const selected = activePeer?.id === contact.id ? " active" : "";
       const unread = Number(contact.unread) > 0
         ? `<span class="unread-badge">${Number(contact.unread) > 99 ? "99+" : Number(contact.unread)}</span>` : "";
+      const online = Boolean(contact.online);
       return `<button class="contact-row${selected}" data-peer-id="${escapeHtml(contact.id)}">
-        ${avatarHtml(name, contact.username)}
+        <span class="contact-avatar-wrap">${avatarHtml(name, contact.username)}<span class="online-indicator${online ? " online" : ""}" title="${online ? "Online" : "Offline"}"></span></span>
         <span class="contact-info">
           <span class="contact-main"><span class="contact-name">${escapeHtml(name)}</span><time class="contact-time">${escapeHtml(readableDate(contact.last_at))}</time></span>
           <span class="contact-preview-row"><span class="contact-preview">${escapeHtml(preview)}</span>${unread}</span>
@@ -139,6 +149,93 @@
     replyTo = null;
     contextBar.classList.add("hidden");
     contextBar.replaceChildren();
+  }
+
+  function updatePeerStatus(peerStatus) {
+    if (!activePeer) return;
+    const typing = Boolean(peerStatus?.typing);
+    const online = Boolean(peerStatus?.online);
+    chatSubtitle.textContent = typing ? "typing…" : online ? "Online" : "Offline";
+    chatSubtitle.classList.toggle("typing", typing);
+    chatSubtitle.classList.toggle("online", online && !typing);
+  }
+
+  async function refreshPeerStatus() {
+    if (!activePeer || peerStatusPolling) return;
+    const peerId = activePeer.id;
+    peerStatusPolling = true;
+    try {
+      const peerStatus = await api(`/api/presence/${encodeURIComponent(peerId)}`);
+      if (activePeer?.id === peerId) updatePeerStatus(peerStatus);
+      lastPeerStatusError = "";
+    } catch (error) {
+      if (activePeer?.id === peerId && error.message !== lastPeerStatusError) {
+        lastPeerStatusError = error.message;
+        toast(error.message);
+      }
+    } finally {
+      peerStatusPolling = false;
+    }
+  }
+
+  async function updateTypingStatus(peerId, typing) {
+    try {
+      await api("/api/presence", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ peer_id: peerId, typing }),
+      });
+    } catch (error) {
+      if (activePeer?.id === peerId) toast(error.message);
+    }
+  }
+
+  function stopTyping(peerId = activePeer?.id) {
+    typingUntil = 0;
+    clearTimeout(typingTimer);
+    if (peerId && typingPeerId === peerId) {
+      typingPeerId = null;
+      void updateTypingStatus(peerId, false);
+    }
+  }
+
+  function announceTyping() {
+    if (!activePeer) return;
+    const peerId = activePeer.id;
+    const now = Date.now();
+    typingUntil = now + 3000;
+    if (typingPeerId !== peerId || now - lastTypingSentAt >= 1000) {
+      typingPeerId = peerId;
+      lastTypingSentAt = now;
+      void updateTypingStatus(peerId, true);
+    }
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(() => {
+      if (activePeer?.id === peerId && Date.now() >= typingUntil) stopTyping(peerId);
+    }, 3200);
+  }
+
+  async function sendPresenceHeartbeat() {
+    if (presenceHeartbeatBusy) return;
+    presenceHeartbeatBusy = true;
+    try {
+      await api("/api/presence", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          peer_id: activePeer?.id || null,
+          typing: Boolean(activePeer && typingUntil > Date.now()),
+        }),
+      });
+      lastPresenceHeartbeatError = "";
+    } catch (error) {
+      if (error.message !== lastPresenceHeartbeatError) {
+        lastPresenceHeartbeatError = error.message;
+        toast(error.message);
+      }
+    } finally {
+      presenceHeartbeatBusy = false;
+    }
   }
 
   function setReply(message) {
@@ -255,6 +352,7 @@
     try {
       const result = await api(`/api/conversations/${encodeURIComponent(currentId)}/open`, { method: "POST" });
       if (activePeer?.id === currentId && refreshVersion === conversationRefreshVersion) {
+        updatePeerStatus(result.peer_status);
         renderMessages(result.messages, scroll);
         await loadContacts();
       }
@@ -267,6 +365,7 @@
     if (activePeer?.id === peer.id) return;
     if (activePeer) {
       const previousId = activePeer.id;
+      stopTyping(previousId);
       activePeer = null;
       try {
         await api(`/api/conversations/${encodeURIComponent(previousId)}/leave`, { method: "POST" });
@@ -275,6 +374,13 @@
       }
     }
     activePeer = peer;
+    typingUntil = 0;
+    typingPeerId = null;
+    lastTypingSentAt = 0;
+    lastPeerStatusError = "";
+    chatSubtitle.textContent = "Offline";
+    chatSubtitle.classList.remove("typing");
+    chatSubtitle.classList.remove("online");
     closeReply();
     emojiPanel.classList.add("hidden");
     shell.classList.add("chat-open");
@@ -295,6 +401,7 @@
   function closeChat() {
     if (activePeer) {
       const peerId = activePeer.id;
+      stopTyping(peerId);
       api(`/api/conversations/${encodeURIComponent(peerId)}/leave`, { method: "POST" })
         .then(loadContacts).catch((error) => toast(error.message));
     }
@@ -343,6 +450,7 @@
     const peerId = activePeer.id;
     const text = input.value.trim();
     if (!text && !pendingFiles.length) return;
+    stopTyping(peerId);
     const submittedFiles = [...pendingFiles];
     const submittedReplyId = replyTo?.id;
     const payload = new FormData();
@@ -473,7 +581,10 @@
   input.addEventListener("input", () => {
     input.style.height = "36px";
     input.style.height = `${Math.min(input.scrollHeight, 115)}px`;
+    if (input.value.trim()) announceTyping();
+    else stopTyping();
   });
+  input.addEventListener("blur", () => stopTyping());
   document.getElementById("attach-button").addEventListener("click", () => document.getElementById("file-input").click());
   document.getElementById("file-input").addEventListener("change", (event) => {
     pendingFiles = [...pendingFiles, ...event.target.files];
@@ -575,12 +686,22 @@
       headers: { "X-CSRF-Token": config.csrf },
     }).catch(() => {});
   });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) stopTyping();
+  });
 
   buildEmojiPanel();
   loadProfileAvatar();
   loadContacts();
+  void sendPresenceHeartbeat();
+  window.setInterval(() => {
+    void sendPresenceHeartbeat();
+  }, 10000);
   window.setInterval(() => {
     if (activePeer) refreshConversation();
     else loadContacts();
   }, 4000);
+  window.setInterval(() => {
+    if (activePeer) void refreshPeerStatus();
+  }, 1500);
 })();
