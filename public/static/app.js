@@ -26,6 +26,7 @@
   let toastTimer;
   let emojiTab = "emoji";
   let sendingMessage = false;
+  const messageQueue = [];
   let conversationRefreshVersion = 0;
   const refreshingConversations = new Set();
   let typingPeerId = null;
@@ -554,60 +555,97 @@
     }
   }
 
-  async function submitMessage(event) {
-    event.preventDefault();
-    if (!activePeer || sendingMessage) return;
-    const peerId = activePeer.id;
-    const text = input.value.trim();
-    if (!text && !pendingFiles.length) return;
-    stopTyping(peerId);
-    const submittedFiles = [...pendingFiles];
-    const submittedReplyId = replyTo?.id;
-    sendingMessage = true;
-    sendButton.disabled = true;
+  function restoreUnsentMessage(message, restoreText, unsentFiles) {
+    if (activePeer?.id !== message.peerId) return;
+    if (restoreText) {
+      input.value = [message.text, input.value].filter(Boolean).join("\n");
+      input.dispatchEvent(new Event("input"));
+    }
+    if (unsentFiles.length) {
+      const currentFiles = new Set(pendingFiles);
+      pendingFiles = [...unsentFiles.filter((file) => !currentFiles.has(file)), ...pendingFiles];
+      renderAttachments();
+    }
+    if (message.replyToId && !replyTo) {
+      const original = currentMessages.find((item) => item.id === message.replyToId);
+      if (original) setReply(original);
+    }
+  }
+
+  async function deliverMessage(message) {
+    let textSent = !message.text;
+    const sentFiles = new Set();
     try {
-      const result = { sent: 0, errors: [], text_sent: false, failed_file_indexes: [] };
-      if (text) {
+      if (message.text) {
         const payload = new FormData();
-        payload.append("text", text);
-        if (submittedReplyId) payload.append("reply_to_id", submittedReplyId);
-        const textResult = await api(
-          `/api/conversations/${encodeURIComponent(peerId)}/messages`,
+        payload.append("text", message.text);
+        if (message.replyToId) payload.append("reply_to_id", message.replyToId);
+        const result = await api(
+          `/api/conversations/${encodeURIComponent(message.peerId)}/messages`,
           { method: "POST", body: payload },
         );
-        result.sent += textResult.sent || 0;
-        result.text_sent = Boolean(textResult.text_sent);
-        result.errors.push(...(textResult.errors || []));
+        textSent = Boolean(result.text_sent);
+        if (!textSent) throw new Error(result.errors?.join(" · ") || "The message could not be sent.");
       }
-      const sentFiles = new Set();
-      for (const [index, file] of submittedFiles.entries()) {
+
+      const errors = [];
+      for (const file of message.files) {
         try {
-          await uploadFile(peerId, file, submittedReplyId);
-          result.sent += 1;
+          await uploadFile(message.peerId, file, message.replyToId);
           sentFiles.add(file);
         } catch (error) {
-          result.errors.push(`${file.name}: ${error.message}`);
-          result.failed_file_indexes.push(index);
+          errors.push(`${file.name}: ${error.message}`);
         }
       }
-      if (activePeer?.id === peerId) {
-        if (result.text_sent && input.value.trim() === text) {
-          input.value = "";
-          input.style.height = "36px";
-        }
-        pendingFiles = pendingFiles.filter((file) => !submittedFiles.includes(file) || !sentFiles.has(file));
-        renderAttachments();
-        if (!result.errors?.length && replyTo?.id === submittedReplyId) closeReply();
+      if (errors.length) toast(errors.join(" · "));
+
+      const unsentFiles = message.files.filter((file) => !sentFiles.has(file));
+      restoreUnsentMessage(message, false, unsentFiles);
+      if ((textSent || sentFiles.size) && activePeer?.id === message.peerId) {
+        await refreshConversation(true);
       }
-      if (result.errors?.length) toast(result.errors.join(" · "));
-      if (result.sent && activePeer?.id === peerId) await refreshConversation(true);
     } catch (error) {
       toast(error.message);
-      if (activePeer?.id === peerId) await refreshConversation();
+      restoreUnsentMessage(message, !textSent, message.files.filter((file) => !sentFiles.has(file)));
+      if (activePeer?.id === message.peerId) await refreshConversation();
+    }
+  }
+
+  async function sendQueuedMessages() {
+    if (sendingMessage) return;
+    sendingMessage = true;
+    sendButton.setAttribute("aria-busy", "true");
+    try {
+      while (messageQueue.length) {
+        await deliverMessage(messageQueue.shift());
+      }
     } finally {
       sendingMessage = false;
-      sendButton.disabled = false;
+      sendButton.removeAttribute("aria-busy");
+      if (messageQueue.length) void sendQueuedMessages();
     }
+  }
+
+  function submitMessage(event) {
+    event.preventDefault();
+    if (!activePeer) return;
+    const text = input.value.trim();
+    if (!text && !pendingFiles.length) return;
+    stopTyping(activePeer.id);
+    const message = {
+      peerId: activePeer.id,
+      text,
+      files: [...pendingFiles],
+      replyToId: replyTo?.id,
+    };
+    messageQueue.push(message);
+
+    input.value = "";
+    input.style.height = "36px";
+    pendingFiles = pendingFiles.filter((file) => !message.files.includes(file));
+    renderAttachments();
+    if (replyTo?.id === message.replyToId) closeReply();
+    void sendQueuedMessages();
   }
 
   async function saveProfile(event) {
