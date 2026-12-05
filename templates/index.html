@@ -113,11 +113,13 @@
       <section class="chat-screen hidden" id="chat-screen">
         <header class="chat-header">
           <button class="icon-button mobile-back" id="back-to-list" aria-label="Back to chats">‹</button>
-          <div class="avatar chat-avatar" id="peer-avatar"></div>
-          <div class="chat-identity">
-            <div class="chat-name" id="peer-name"></div>
-            <div class="chat-subtitle" id="peer-handle"></div>
-          </div>
+          <button class="chat-profile-trigger" id="contact-info-trigger" type="button" aria-label="Open contact information">
+            <span class="avatar chat-avatar" id="peer-avatar"></span>
+            <span class="chat-identity">
+              <span class="chat-name" id="peer-name"></span>
+              <span class="chat-subtitle" id="peer-handle"></span>
+            </span>
+          </button>
           <div class="chat-header-actions">
             <button class="call-button" data-call="audio" aria-label="Audio call" title="Audio call">☎</button>
             <button class="call-button" data-call="video" aria-label="Video call" title="Video call">▣</button>
@@ -185,6 +187,48 @@
         <span class="mobile-profile-chevron">›</span>
       </button>
     </div>
+  </section>
+  <section class="contact-info-screen hidden" id="contact-info-screen" aria-label="Contact information">
+    <header class="contact-info-topbar">
+      <button class="icon-button" id="close-contact-info" type="button" aria-label="Back to conversation">‹</button>
+      <strong>Contact info</strong>
+      <button class="icon-button" id="contact-info-more" type="button" aria-label="Conversation options">⋮</button>
+    </header>
+    <div class="contact-info-identity">
+      <div class="contact-info-avatar" id="contact-info-avatar"></div>
+      <h1 id="contact-info-name"></h1>
+      <p id="contact-info-username"></p>
+    </div>
+    <div class="contact-info-actions">
+      <button type="button" id="contact-info-message"><span>▣</span><strong>Message</strong></button>
+      <button type="button" id="contact-info-search"><span>⌕</span><strong>Search</strong></button>
+      <button type="button" id="contact-info-audio" data-call="audio"><span>☎</span><strong>Audio</strong></button>
+      <button type="button" id="contact-info-video" data-call="video"><span>▣</span><strong>Video</strong></button>
+    </div>
+    <div class="contact-info-settings">
+      <button class="contact-info-row" id="contact-info-customize" type="button">
+        <span class="contact-info-row-icon customize-icon">◐</span>
+        <span><strong>Customize</strong><small>Theme and appearance</small></span>
+        <span class="contact-info-chevron">›</span>
+      </button>
+      <div class="contact-info-row">
+        <span class="contact-info-row-icon">◷</span>
+        <span><strong>Disappearing messages</strong><small>Automatic · viewed messages disappear when the chat closes</small></span>
+        <span class="contact-info-state">On</span>
+      </div>
+      <div class="contact-info-row">
+        <span class="contact-info-row-icon">▣</span>
+        <span><strong>Privacy & safety</strong><small>Messages are visible to participants in this conversation</small></span>
+      </div>
+    </div>
+    <section class="contact-shared-section">
+      <h2>Shared media</h2>
+      <div class="contact-shared-tabs" role="tablist" aria-label="Shared files">
+        <button class="active" type="button" data-contact-media-tab="media" role="tab" aria-selected="true">Media</button>
+        <button type="button" data-contact-media-tab="files" role="tab" aria-selected="false">Files</button>
+      </div>
+      <div class="contact-shared-grid" id="contact-shared-grid" aria-live="polite"></div>
+    </section>
   </section>
   <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="Mobile navigation">
     <button class="mobile-tab active" type="button" data-mobile-tab="chats" aria-current="page"><span class="mobile-tab-icon">▣</span><span>Chats</span></button>

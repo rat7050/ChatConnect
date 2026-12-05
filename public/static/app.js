@@ -4,6 +4,8 @@
   const list = document.getElementById("contact-list");
   const mobileBottomNav = document.getElementById("mobile-bottom-nav");
   const mobileProfileScreen = document.getElementById("mobile-profile-screen");
+  const contactInfoScreen = document.getElementById("contact-info-screen");
+  const contactSharedGrid = document.getElementById("contact-shared-grid");
   const search = document.getElementById("contact-search");
   const searchWrap = document.querySelector(".search-wrap");
   const welcome = document.getElementById("welcome-screen");
@@ -33,6 +35,7 @@
   let storyUploadBusy = false;
   let activePeer = null;
   let currentMessages = [];
+  let contactMediaTab = "media";
   let editingMessageId = null;
   let replyTo = null;
   let pendingFiles = [];
@@ -84,6 +87,66 @@
 
   function closeMobileProfile() {
     mobileProfileScreen.classList.add("hidden");
+  }
+
+  function renderContactSharedFiles(tab = contactMediaTab) {
+    contactMediaTab = tab;
+    document.querySelectorAll("[data-contact-media-tab]").forEach((button) => {
+      const selected = button.dataset.contactMediaTab === tab;
+      button.classList.toggle("active", selected);
+      button.setAttribute("aria-selected", String(selected));
+    });
+    const files = currentMessages.filter((message) => {
+      if (message.kind !== "file") return false;
+      const mime = message.file_mime || "";
+      return tab === "media" ? mime.startsWith("image/") || mime.startsWith("video/")
+        : !mime.startsWith("image/") && !mime.startsWith("video/");
+    });
+    if (!files.length) {
+      contactSharedGrid.innerHTML = `<p class="contact-shared-empty">${tab === "media" ? "Photos and videos shared in this chat will appear here." : "Files shared in this chat will appear here."}</p>`;
+      return;
+    }
+    contactSharedGrid.innerHTML = files.map((message) => {
+      const url = `/api/files/${encodeURIComponent(message.id)}`;
+      const name = escapeHtml(message.file_name || "Shared file");
+      if (tab === "media" && (message.file_mime || "").startsWith("image/")) {
+        return `<a class="contact-media-thumb" href="${url}" target="_blank" rel="noopener" aria-label="Open ${name}"><img src="${url}" alt="${name}" loading="lazy"></a>`;
+      }
+      if (tab === "media") {
+        return `<a class="contact-media-thumb contact-video-thumb" href="${url}" target="_blank" rel="noopener" aria-label="Open ${name}"><span>▶</span><small>${name}</small></a>`;
+      }
+      return `<a class="contact-file-card" href="${url}?download=1"><span class="contact-file-icon">↗</span><span><strong>${name}</strong><small>${escapeHtml(formatSize(message.file_size))}</small></span></a>`;
+    }).join("");
+  }
+
+  function openContactInfo() {
+    if (!activePeer) return;
+    const name = activePeer.display_name || activePeer.username;
+    document.getElementById("contact-info-name").textContent = name;
+    document.getElementById("contact-info-username").textContent = `@${activePeer.username}`;
+    const avatar = document.getElementById("contact-info-avatar");
+    avatar.replaceChildren(document.createTextNode(initials(name)));
+    let hash = 0;
+    for (const char of activePeer.username) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+    avatar.style.background = avatarColors[hash % avatarColors.length];
+    avatar.style.color = avatarInk[hash % avatarInk.length];
+    const peerId = activePeer.id;
+    renderContactSharedFiles("media");
+    contactInfoScreen.classList.remove("hidden");
+    if (activePeer.has_avatar) {
+      const image = new Image();
+      image.alt = `${name}'s profile photo`;
+      image.onload = () => {
+        if (activePeer?.id === peerId && !contactInfoScreen.classList.contains("hidden")) {
+          avatar.replaceChildren(image);
+        }
+      };
+      image.src = `/api/avatar/${encodeURIComponent(peerId)}`;
+    }
+  }
+
+  function closeContactInfo() {
+    contactInfoScreen.classList.add("hidden");
   }
 
   async function shareProfile() {
@@ -707,6 +770,7 @@
   function renderMessages(messages, shouldScroll = false) {
     const nearBottom = messageArea.scrollHeight - messageArea.scrollTop - messageArea.clientHeight < 110;
     currentMessages = messages;
+    if (!contactInfoScreen.classList.contains("hidden")) renderContactSharedFiles();
     if (!messages.length) {
       messageArea.innerHTML = `<div class="empty-conversation"><strong>A good chat starts with hello.</strong>Send a message, emoji, or little sticker.</div>`;
       renderTypingIndicator();
@@ -750,6 +814,7 @@
 
   async function openChat(peer) {
     if (activePeer?.id === peer.id) return;
+    closeContactInfo();
     if (activePeer) {
       const previousId = activePeer.id;
       stopTyping(previousId);
@@ -773,6 +838,7 @@
     closeReply();
     emojiPanel.classList.add("hidden");
     shell.classList.add("chat-open");
+    mobileBottomNav.classList.add("hidden");
     closeMobileProfile();
     setMobileTab("chats");
     welcome.classList.add("hidden");
@@ -790,6 +856,7 @@
   }
 
   function closeChat() {
+    closeContactInfo();
     if (activePeer) {
       const peerId = activePeer.id;
       stopTyping(peerId);
@@ -803,6 +870,7 @@
     closeReply();
     emojiPanel.classList.add("hidden");
     shell.classList.remove("chat-open");
+    mobileBottomNav.classList.remove("hidden");
     closeMobileProfile();
     setMobileTab("chats");
     welcome.classList.remove("hidden");
@@ -1290,6 +1358,7 @@
     if (!editMessageModal.classList.contains("hidden")) closeEditMessage();
     else if (!storyViewer.classList.contains("hidden")) closeStoryViewer();
     else if (!storiesModal.classList.contains("hidden")) closeStories();
+    else if (!contactInfoScreen.classList.contains("hidden")) closeContactInfo();
     else if (!mobileProfileScreen.classList.contains("hidden")) {
       closeMobileProfile();
       setMobileTab("chats");
@@ -1334,6 +1403,26 @@
   });
   document.getElementById("logout-button").addEventListener("click", logoutUser);
   document.getElementById("mobile-profile-logout").addEventListener("click", logoutUser);
+  document.getElementById("contact-info-trigger").addEventListener("click", openContactInfo);
+  document.getElementById("close-contact-info").addEventListener("click", closeContactInfo);
+  document.getElementById("contact-info-message").addEventListener("click", closeContactInfo);
+  document.getElementById("contact-info-search").addEventListener("click", () => {
+    closeContactInfo();
+    closeChat();
+    setMobileTab("people");
+    focusContactSearch();
+  });
+  document.getElementById("contact-info-customize").addEventListener("click", () => {
+    closeContactInfo();
+    modal.classList.remove("hidden");
+    document.getElementById("theme-toggle").focus();
+  });
+  document.getElementById("contact-info-more").addEventListener("click", () => {
+    document.getElementById("chat-more").click();
+  });
+  document.querySelectorAll("[data-contact-media-tab]").forEach((button) => {
+    button.addEventListener("click", () => renderContactSharedFiles(button.dataset.contactMediaTab));
+  });
   document.getElementById("back-to-list").addEventListener("click", closeChat);
   document.querySelector('.nav-button[aria-label="Exit chat"]').addEventListener("click", closeChat);
   document.querySelectorAll("[data-call]").forEach((button) => button.addEventListener("click", () => {
@@ -1341,6 +1430,7 @@
       toast("Open a conversation to start a call.");
       return;
     }
+    if (button.closest("#contact-info-screen")) closeContactInfo();
     window.ChatConnectCalls.start(activePeer, button.dataset.call);
   }));
   document.getElementById("chat-more").addEventListener("click", () => {

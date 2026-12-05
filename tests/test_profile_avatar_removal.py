@@ -44,6 +44,30 @@ class ProfileAvatarRemovalTests(unittest.TestCase):
         self.assertIn(b'id="mobile-profile-screen"', response.data)
         self.assertIn(b'id="mobile-profile-avatar"', response.data)
 
+    def test_chat_header_opens_contact_information_view(self):
+        response = self.client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'id="contact-info-trigger"', response.data)
+        self.assertIn(b'id="contact-info-screen"', response.data)
+        self.assertIn(b'data-contact-media-tab="media"', response.data)
+
+    def test_contact_search_reports_profile_photo_availability(self):
+        ok, error = db.create_user("avatar_peer", "correct-horse-battery", "Avatar Peer")
+        if not ok:
+            raise AssertionError(error)
+        peer_id = db.authenticate("avatar_peer", "correct-horse-battery")["id"]
+        response = self.client.get("/api/contacts?q=avatar_peer")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.get_json()[0]["has_avatar"])
+        db.update_profile(peer_id, avatar_data=b"test-avatar")
+
+        response = self.client.get("/api/contacts?q=avatar_peer")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()[0]["has_avatar"])
+
     def test_remove_avatar_clears_only_the_profile_photo(self):
         response = self.client.post(
             "/api/profile",

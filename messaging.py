@@ -772,7 +772,7 @@ def list_contacts(user_id, search=""):
     with get_conn() as conn:
         _sweep(conn)
         rows = conn.execute(
-            "SELECT u.id, u.username, u.display_name, "
+            "SELECT u.id, u.username, u.display_name, u.avatar_data IS NOT NULL AS has_avatar, "
             " COALESCE(s.last_seen >= :online_cutoff, FALSE) AS online, "
             "s.online_since, s.last_seen AS status_last_seen, "
             " c.peer_id IS NOT NULL AS is_contact, c.last_activity AS last_at, "
@@ -799,6 +799,7 @@ def list_contacts(user_id, search=""):
     for r in rows:
         c = dict(r)
         c["online"] = bool(c["online"])
+        c["has_avatar"] = bool(c["has_avatar"])
         # Decrypt last message body if it's a text kind
         preview = ""
         if c["last_kind"] == "text" and c["last_body"]:
