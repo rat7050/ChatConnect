@@ -189,22 +189,42 @@ def _insert(receiver_id, sender_id, **fields):
                 return False, "The message you are replying to is no longer available."
         row = {"id": str(uuid.uuid4()), "sender_id": sender_id, "receiver_id": receiver_id,
                "created_at": now_iso(), "status": "sent", "body": "", "kind": "text",
-               "reply_to_id": None}
+               "reply_to_id": None, "client_message_id": None}
         row.update(fields)
         columns = ", ".join(row)
         marks = ", ".join(":" + key for key in row)
-        conn.execute(f"INSERT INTO messages ({columns}) VALUES ({marks})", row)
+        statement = f"INSERT INTO messages ({columns}) VALUES ({marks})"
+        if row["client_message_id"]:
+            statement += " ON CONFLICT(sender_id, client_message_id) DO NOTHING"
+        inserted = conn.execute(statement, row)
+        if row["client_message_id"] and inserted.rowcount == 0:
+            existing = conn.execute(
+                "SELECT receiver_id FROM messages WHERE sender_id = ? AND client_message_id = ?",
+                (sender_id, row["client_message_id"]),
+            ).fetchone()
+            if existing and existing["receiver_id"] == receiver_id:
+                return True, ""
+            return False, "This message ID was already used."
         _remember_conversation(conn, sender_id, receiver_id, row["created_at"])
     return True, ""
 
 
-def send_message(sender_id, receiver_id, text, reply_to_id=None):
+def send_message(sender_id, receiver_id, text, reply_to_id=None, client_message_id=None):
     """Text or emoji — body is AES-256-GCM encrypted before storage."""
     text = clean_text(text)
     if text is None:
         return False, f"Message must be 1-{MAX_LENGTH} characters."
+    if client_message_id is not None:
+        try:
+            if str(uuid.UUID(client_message_id)) != client_message_id:
+                raise ValueError
+        except (AttributeError, TypeError, ValueError):
+            return False, "Invalid message ID."
     encrypted_body = crypto.encrypt_text(text, sender_id, receiver_id)
-    return _insert(receiver_id, sender_id, body=encrypted_body, kind="text", reply_to_id=reply_to_id)
+    return _insert(
+        receiver_id, sender_id, body=encrypted_body, kind="text",
+        reply_to_id=reply_to_id, client_message_id=client_message_id,
+    )
 
 
 def send_sticker(sender_id, receiver_id, sticker_id, reply_to_id=None):

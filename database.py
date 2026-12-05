@@ -28,7 +28,7 @@ DB_PATH = os.environ.get("CHATCONNECT_DB", "chatconnect.db")
 DATABASE_URL = os.environ.get("DATABASE_URL")
 SESSION_HOURS = 12
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
-DB_SCHEMA_VERSION = 4
+DB_SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -56,7 +56,8 @@ CREATE TABLE IF NOT EXISTS messages (
     file_size   INTEGER,
     file_data   BLOB,
     viewed_at   TEXT,                           -- set when the receiver opens the chat
-    reply_to_id TEXT
+    reply_to_id TEXT,
+    client_message_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_messages_receiver ON messages(receiver_id, sender_id);
 CREATE TABLE IF NOT EXISTS message_uploads (
@@ -212,6 +213,9 @@ def init_db():
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS file_data BYTEA",
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS viewed_at TEXT",
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_id TEXT",
+            "ALTER TABLE messages ADD COLUMN IF NOT EXISTS client_message_id TEXT",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_sender_client_id "
+            "ON messages (sender_id, client_message_id)",
             "ALTER TABLE user_status ADD COLUMN IF NOT EXISTS online_since DOUBLE PRECISION",
             "ALTER TABLE calls ADD COLUMN IF NOT EXISTS offer TEXT",
             "ALTER TABLE calls ADD COLUMN IF NOT EXISTS answer TEXT",
@@ -261,9 +265,13 @@ def init_db():
     have_msg = {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
     for name, ddl in [("kind", "TEXT NOT NULL DEFAULT 'text'"), ("file_name", "TEXT"), ("file_mime", "TEXT"),
                       ("file_size", "INTEGER"), ("file_data", "BLOB"), ("viewed_at", "TEXT"),
-                      ("reply_to_id", "TEXT")]:
+                      ("reply_to_id", "TEXT"), ("client_message_id", "TEXT")]:
         if name not in have_msg:
             conn.execute(f"ALTER TABLE messages ADD COLUMN {name} {ddl}")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_sender_client_id "
+        "ON messages (sender_id, client_message_id)"
+    )
     have_calls = {row[1] for row in conn.execute("PRAGMA table_info(calls)")}
     for name, ddl in [("offer", "TEXT"), ("answer", "TEXT"),
                       ("caller_candidates", "TEXT NOT NULL DEFAULT '[]'"),

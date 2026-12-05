@@ -361,7 +361,10 @@ def send_message(peer_id):
     text_sent = False
     errors = []
     if text.strip():
-        ok, error = messaging.send_message(user["id"], peer_id, text, reply_to_id=reply_to_id)
+        ok, error = messaging.send_message(
+            user["id"], peer_id, text, reply_to_id=reply_to_id,
+            client_message_id=data.get("client_message_id") or None,
+        )
         if ok:
             sent += 1
             text_sent = True

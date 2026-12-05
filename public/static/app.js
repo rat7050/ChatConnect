@@ -57,10 +57,24 @@
   }
 
   async function api(url, options = {}) {
+    const { timeoutMs, ...requestOptions } = options;
     const headers = new Headers(options.headers || {});
     headers.set("X-CSRF-Token", config.csrf);
-    const response = await fetch(url, { credentials: "same-origin", ...options, headers });
-    const result = response.status === 204 ? {} : await response.json().catch(() => ({}));
+    const controller = timeoutMs ? new AbortController() : null;
+    const timeout = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    let response;
+    let result;
+    try {
+      response = await fetch(url, {
+        credentials: "same-origin",
+        ...requestOptions,
+        headers,
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      result = response.status === 204 ? {} : await response.json();
+    } finally {
+      if (timeout !== null) clearTimeout(timeout);
+    }
     if (response.status === 401) {
       window.location.reload();
       throw new Error("Please log in again.");
@@ -69,7 +83,9 @@
       const fallback = response.status === 413
         ? `Files must be ${Math.round((config.maxFileBytes || 0) / (1024 * 1024))} MB or smaller.`
         : "Something went wrong.";
-      throw new Error(result.error || fallback);
+      const error = new Error(result.error || fallback);
+      error.status = response.status;
+      throw error;
     }
     return result;
   }
@@ -579,11 +595,9 @@
       if (message.text) {
         const payload = new FormData();
         payload.append("text", message.text);
+        payload.append("client_message_id", message.clientMessageId);
         if (message.replyToId) payload.append("reply_to_id", message.replyToId);
-        const result = await api(
-          `/api/conversations/${encodeURIComponent(message.peerId)}/messages`,
-          { method: "POST", body: payload },
-        );
+        const result = await sendTextWithRetry(message, payload);
         textSent = Boolean(result.text_sent);
         if (!textSent) throw new Error(result.errors?.join(" · ") || "The message could not be sent.");
       }
@@ -608,6 +622,47 @@
       toast(error.message);
       restoreUnsentMessage(message, !textSent, message.files.filter((file) => !sentFiles.has(file)));
       if (activePeer?.id === message.peerId) await refreshConversation();
+    }
+  }
+
+  function isRetryableMessageError(error) {
+    return error.name === "TypeError" || error.name === "AbortError"
+      || [408, 425, 429].includes(error.status) || error.status >= 500;
+  }
+
+  function createClientMessageId() {
+    if (window.crypto.randomUUID) return window.crypto.randomUUID();
+    const bytes = window.crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+
+  async function sendTextWithRetry(message, payload) {
+    const maxRetries = 7;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await api(
+          `/api/conversations/${encodeURIComponent(message.peerId)}/messages`,
+          { method: "POST", body: payload, timeoutMs: 20000 },
+        );
+      } catch (error) {
+        if (!isRetryableMessageError(error) || attempt >= maxRetries) throw error;
+        toast(navigator.onLine
+          ? `Connection is slow. Retrying message… (${attempt + 1}/${maxRetries})`
+          : "You're offline. The message will retry when you reconnect.");
+        await new Promise((resolve) => {
+          let timer;
+          const retry = () => {
+            clearTimeout(timer);
+            window.removeEventListener("online", retry);
+            resolve();
+          };
+          timer = setTimeout(retry, Math.min(1000 * (2 ** attempt), 15000));
+          window.addEventListener("online", retry, { once: true });
+        });
+      }
     }
   }
 
@@ -637,6 +692,7 @@
       text,
       files: [...pendingFiles],
       replyToId: replyTo?.id,
+      clientMessageId: createClientMessageId(),
     };
     messageQueue.push(message);
 
