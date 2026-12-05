@@ -143,6 +143,49 @@
       </section>
     </main>
   </div>
+  <section class="mobile-profile-screen hidden" id="mobile-profile-screen" aria-label="Your profile">
+    <header class="mobile-profile-topbar">
+      <strong id="mobile-profile-header-name">{{ user.display_name or user.username }}</strong>
+      <div>
+        <button class="icon-button" id="mobile-profile-search" type="button" aria-label="Search people" title="Search people">⌕</button>
+        <button class="icon-button" id="mobile-profile-share" type="button" aria-label="Share profile" title="Share profile">↗</button>
+        <button class="icon-button" id="mobile-profile-edit" type="button" aria-label="Edit profile" title="Edit profile">✎</button>
+      </div>
+    </header>
+    <div class="mobile-profile-cover" aria-hidden="true">
+      <div class="mobile-profile-avatar" id="mobile-profile-avatar">{{ (user.display_name or user.username)[:1]|upper }}</div>
+    </div>
+    <div class="mobile-profile-identity">
+      <h1 id="mobile-profile-name">{{ user.display_name or user.username }}</h1>
+      <p>@{{ user.username }}</p>
+    </div>
+    <div class="mobile-profile-options">
+      <button class="mobile-profile-row" id="mobile-profile-edit-row" type="button">
+        <span class="mobile-profile-row-icon">♙</span>
+        <span><strong>Profile settings</strong><small>Edit your name, photo and appearance</small></span>
+        <span class="mobile-profile-chevron">›</span>
+      </button>
+      <button class="mobile-profile-row" id="mobile-profile-stories" type="button">
+        <span class="mobile-profile-row-icon">◉</span>
+        <span><strong>Status stories</strong><small>Share photos and videos that expire in 24 hours</small></span>
+        <span class="mobile-profile-chevron">›</span>
+      </button>
+      <button class="mobile-profile-row" id="mobile-profile-appearance" type="button">
+        <span class="mobile-profile-row-icon">◐</span>
+        <span><strong>Appearance</strong><small>Choose light or dark mode</small></span>
+        <span class="mobile-profile-chevron">›</span>
+      </button>
+      <div class="mobile-profile-row mobile-profile-info">
+        <span class="mobile-profile-row-icon">▣</span>
+        <span><strong>Message privacy</strong><small>Viewed messages disappear when you leave a conversation</small></span>
+      </div>
+      <button class="mobile-profile-row mobile-profile-logout" id="mobile-profile-logout" type="button">
+        <span class="mobile-profile-row-icon">↪</span>
+        <span><strong>Log out</strong><small>Sign out of this device</small></span>
+        <span class="mobile-profile-chevron">›</span>
+      </button>
+    </div>
+  </section>
   <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="Mobile navigation">
     <button class="mobile-tab active" type="button" data-mobile-tab="chats" aria-current="page"><span class="mobile-tab-icon">▣</span><span>Chats</span></button>
     <button class="mobile-tab" type="button" data-mobile-tab="updates"><span class="mobile-tab-icon">◉</span><span>Updates</span></button>

@@ -37,6 +37,13 @@ class ProfileAvatarRemovalTests(unittest.TestCase):
         crypto._MASTER_KEY = self.previous_master_key
         self.temp_dir.cleanup()
 
+    def test_mobile_profile_tab_renders(self):
+        response = self.client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'id="mobile-profile-screen"', response.data)
+        self.assertIn(b'id="mobile-profile-avatar"', response.data)
+
     def test_remove_avatar_clears_only_the_profile_photo(self):
         response = self.client.post(
             "/api/profile",

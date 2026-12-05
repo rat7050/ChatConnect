@@ -632,6 +632,7 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), textarea:focu
 .welcome-shortcut-icon { display: grid; width: 54px; height: 54px; place-items: center; border-radius: 50%; background: #eeecea; color: #242d28; font-size: 22px; transition: background .16s, transform .16s; }
 .welcome-shortcut:hover .welcome-shortcut-icon { transform: translateY(-2px); background: #e2f4e3; }
 .mobile-bottom-nav { display: none; }
+.mobile-profile-screen { display: none; }
 .dark .welcome-call-card { border-color: #26363b; background: #172329; }
 .dark .welcome-call-card h2, .dark .welcome-shortcut { color: #e5ede8; }
 .dark .welcome-call-card p { color: #a4b0aa; }
@@ -723,4 +724,91 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), textarea:focu
   .dark .mobile-tab.active { color: #e5ede8; }
   .dark .mobile-tab.active .mobile-tab-icon { background: #214638; color: #c5ead3; }
   .app-shell.chat-open + .mobile-bottom-nav { display: none; }
+  .mobile-profile-screen:not(.hidden) {
+    position: fixed;
+    z-index: 5;
+    inset: 0 0 calc(76px + env(safe-area-inset-bottom));
+    display: block;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-top: env(safe-area-inset-top);
+    background: #fff;
+  }
+  .mobile-profile-topbar {
+    position: sticky;
+    z-index: 2;
+    top: 0;
+    display: flex;
+    height: 58px;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px 0 20px;
+    background: rgba(255, 255, 255, .96);
+    backdrop-filter: blur(12px);
+  }
+  .mobile-profile-topbar strong { overflow: hidden; font-size: 19px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+  .mobile-profile-topbar > div { display: flex; gap: 3px; }
+  .mobile-profile-cover {
+    position: relative;
+    height: 172px;
+    background-color: #f6f1e8;
+    background-image:
+      radial-gradient(circle at 20px 20px, rgba(167, 146, 111, .14) 0 2px, transparent 2.5px),
+      radial-gradient(circle at 52px 44px, rgba(167, 146, 111, .11) 0 9px, transparent 9.5px),
+      repeating-linear-gradient(45deg, transparent 0 22px, rgba(167, 146, 111, .055) 23px 25px, transparent 26px 48px);
+    background-size: 74px 68px, 94px 86px, auto;
+  }
+  .mobile-profile-avatar {
+    position: absolute;
+    bottom: -52px;
+    left: 50%;
+    display: grid;
+    width: 108px;
+    height: 108px;
+    place-items: center;
+    overflow: hidden;
+    border: 5px solid #fff;
+    border-radius: 50%;
+    background: #d9eae0;
+    color: #347d5f;
+    font-size: 34px;
+    font-weight: 600;
+    transform: translateX(-50%);
+  }
+  .mobile-profile-avatar img { width: 100%; height: 100%; object-fit: cover; }
+  .mobile-profile-identity { padding: 60px 20px 24px; text-align: center; }
+  .mobile-profile-identity h1 { margin: 0; font-size: 27px; font-weight: 500; letter-spacing: -.5px; }
+  .mobile-profile-identity p { margin: 7px 0 0; color: #7d8781; font-size: 15px; }
+  .mobile-profile-options { padding: 0 16px 22px; }
+  .mobile-profile-row {
+    display: flex;
+    width: 100%;
+    min-height: 76px;
+    align-items: center;
+    gap: 18px;
+    padding: 12px 10px;
+    border: 0;
+    border-bottom: 1px solid #f0f1ef;
+    background: transparent;
+    color: #27322c;
+    text-align: left;
+  }
+  button.mobile-profile-row { cursor: pointer; }
+  button.mobile-profile-row:hover { background: #f8f9f8; }
+  .mobile-profile-row > span:nth-child(2) { flex: 1; min-width: 0; }
+  .mobile-profile-row strong { display: block; font-size: 15px; font-weight: 500; }
+  .mobile-profile-row small { display: block; margin-top: 5px; color: #77827c; font-size: 12px; line-height: 1.4; }
+  .mobile-profile-row-icon { display: grid; width: 32px; flex: 0 0 32px; place-items: center; color: #68746d; font-size: 22px; }
+  .mobile-profile-chevron { color: #8d9791; font-size: 22px; }
+  .mobile-profile-info { cursor: default; }
+  .mobile-profile-logout { color: #b34040; }
+  .mobile-profile-logout .mobile-profile-row-icon { color: #b34040; }
+  .dark .mobile-profile-screen { background: #172329; }
+  .dark .mobile-profile-topbar { background: rgba(23, 35, 41, .96); }
+  .dark .mobile-profile-cover { background-color: #26332e; }
+  .dark .mobile-profile-avatar { border-color: #172329; background: #214638; color: #c5ead3; }
+  .dark .mobile-profile-identity p, .dark .mobile-profile-row small { color: #a4b0aa; }
+  .dark .mobile-profile-row { border-color: #26363b; color: #e5ede8; }
+  .dark button.mobile-profile-row:hover { background: #203037; }
+  .dark .mobile-profile-row-icon, .dark .mobile-profile-chevron { color: #a0b1a8; }
 }

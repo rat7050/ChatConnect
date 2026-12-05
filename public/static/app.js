@@ -3,6 +3,7 @@
   const shell = document.getElementById("app-shell");
   const list = document.getElementById("contact-list");
   const mobileBottomNav = document.getElementById("mobile-bottom-nav");
+  const mobileProfileScreen = document.getElementById("mobile-profile-screen");
   const search = document.getElementById("contact-search");
   const searchWrap = document.querySelector(".search-wrap");
   const welcome = document.getElementById("welcome-screen");
@@ -76,6 +77,31 @@
     });
   }
 
+  function openMobileProfile() {
+    setMobileTab("profile");
+    mobileProfileScreen.classList.remove("hidden");
+  }
+
+  function closeMobileProfile() {
+    mobileProfileScreen.classList.add("hidden");
+  }
+
+  async function shareProfile() {
+    const text = `Find me on ChatConnect: @${config.username}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: "ChatConnect profile", text, url: window.location.origin });
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(`${text} ${window.location.origin}`);
+        toast("Profile details copied.");
+      } else {
+        toast("Profile sharing isn't available in this browser.");
+      }
+    } catch (error) {
+      if (error.name !== "AbortError") toast(error.message);
+    }
+  }
+
   function avatarHtml(name, username, className = "avatar") {
     let hash = 0;
     for (const char of (username || name || "?")) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
@@ -129,7 +155,7 @@
     const image = new Image();
     image.alt = "Profile photo";
     image.onload = () => {
-      ["rail-avatar", "profile-avatar", "mobile-tab-avatar"].forEach((id) => {
+      ["rail-avatar", "profile-avatar", "mobile-tab-avatar", "mobile-profile-avatar"].forEach((id) => {
         const avatar = document.getElementById(id);
         if (avatar) avatar.replaceChildren(image.cloneNode());
       });
@@ -139,7 +165,7 @@
 
   function showAvatarFallback() {
     const letter = initials(config.displayName);
-    ["rail-avatar", "profile-avatar", "mobile-tab-avatar"].forEach((id) => {
+    ["rail-avatar", "profile-avatar", "mobile-tab-avatar", "mobile-profile-avatar"].forEach((id) => {
       const avatar = document.getElementById(id);
       if (avatar) avatar.textContent = letter;
     });
@@ -289,6 +315,7 @@
 
   function showStories() {
     storiesModal.classList.remove("hidden");
+    closeMobileProfile();
     setMobileTab("updates");
     document.querySelector('.nav-button[aria-label="Chats"]').classList.remove("active");
     document.getElementById("stories-button").classList.add("active");
@@ -746,6 +773,7 @@
     closeReply();
     emojiPanel.classList.add("hidden");
     shell.classList.add("chat-open");
+    closeMobileProfile();
     setMobileTab("chats");
     welcome.classList.add("hidden");
     chatScreen.classList.remove("hidden");
@@ -775,6 +803,7 @@
     closeReply();
     emojiPanel.classList.add("hidden");
     shell.classList.remove("chat-open");
+    closeMobileProfile();
     setMobileTab("chats");
     welcome.classList.remove("hidden");
     chatScreen.classList.add("hidden");
@@ -990,6 +1019,8 @@
       const railAvatar = document.getElementById("rail-avatar");
       const profileAvatar = document.getElementById("profile-avatar");
       const mobileTabAvatar = document.getElementById("mobile-tab-avatar");
+      document.getElementById("mobile-profile-name").textContent = config.displayName;
+      document.getElementById("mobile-profile-header-name").textContent = config.displayName;
       if (railAvatar) railAvatar.textContent = letter;
       if (profileAvatar) profileAvatar.textContent = letter;
       if (mobileTabAvatar) mobileTabAvatar.textContent = letter;
@@ -997,6 +1028,16 @@
       loadProfileAvatar();
       modal.classList.add("hidden");
       toast("Profile saved.");
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  async function logoutUser() {
+    try {
+      if (activePeer) await api(`/api/conversations/${encodeURIComponent(activePeer.id)}/leave`, { method: "POST" });
+      await api("/api/logout", { method: "POST" });
+      window.location.reload();
     } catch (error) {
       toast(error.message);
     }
@@ -1144,6 +1185,7 @@
     switch (button.dataset.mobileTab) {
       case "chats":
         setMobileTab("chats");
+        closeMobileProfile();
         if (!storiesModal.classList.contains("hidden")) closeStories();
         break;
       case "updates":
@@ -1151,16 +1193,17 @@
         break;
       case "people":
         setMobileTab("people");
+        closeMobileProfile();
         focusContactSearch();
         break;
       case "calls":
         setMobileTab("calls");
+        closeMobileProfile();
         focusContactSearch();
         toast("Choose a conversation to start a call.");
         break;
       case "profile":
-        setMobileTab("profile");
-        modal.classList.remove("hidden");
+        openMobileProfile();
         break;
       default:
         break;
@@ -1173,6 +1216,19 @@
   document.getElementById("welcome-new-call").addEventListener("click", () => {
     focusContactSearch();
     toast("Choose a conversation to start a call.");
+  });
+  document.getElementById("mobile-profile-search").addEventListener("click", () => {
+    closeMobileProfile();
+    setMobileTab("people");
+    focusContactSearch();
+  });
+  document.getElementById("mobile-profile-share").addEventListener("click", shareProfile);
+  document.getElementById("mobile-profile-edit").addEventListener("click", () => modal.classList.remove("hidden"));
+  document.getElementById("mobile-profile-edit-row").addEventListener("click", () => modal.classList.remove("hidden"));
+  document.getElementById("mobile-profile-stories").addEventListener("click", showStories);
+  document.getElementById("mobile-profile-appearance").addEventListener("click", () => {
+    modal.classList.remove("hidden");
+    document.getElementById("theme-toggle").focus();
   });
   document.getElementById("new-chat").addEventListener("click", () => modal.classList.remove("hidden"));
   document.getElementById("rail-profile").addEventListener("click", () => modal.classList.remove("hidden"));
@@ -1234,6 +1290,10 @@
     if (!editMessageModal.classList.contains("hidden")) closeEditMessage();
     else if (!storyViewer.classList.contains("hidden")) closeStoryViewer();
     else if (!storiesModal.classList.contains("hidden")) closeStories();
+    else if (!mobileProfileScreen.classList.contains("hidden")) {
+      closeMobileProfile();
+      setMobileTab("chats");
+    }
   });
   modal.addEventListener("click", (event) => {
     if (event.target === modal) modal.classList.add("hidden");
@@ -1272,15 +1332,8 @@
       toast(error.message);
     }
   });
-  document.getElementById("logout-button").addEventListener("click", async () => {
-    try {
-      if (activePeer) await api(`/api/conversations/${encodeURIComponent(activePeer.id)}/leave`, { method: "POST" });
-      await api("/api/logout", { method: "POST" });
-      window.location.reload();
-    } catch (error) {
-      toast(error.message);
-    }
-  });
+  document.getElementById("logout-button").addEventListener("click", logoutUser);
+  document.getElementById("mobile-profile-logout").addEventListener("click", logoutUser);
   document.getElementById("back-to-list").addEventListener("click", closeChat);
   document.querySelector('.nav-button[aria-label="Exit chat"]').addEventListener("click", closeChat);
   document.querySelectorAll("[data-call]").forEach((button) => button.addEventListener("click", () => {
