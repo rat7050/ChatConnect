@@ -324,7 +324,7 @@ def open_conversation(peer_id):
         return _json_error("That user does not exist.", 404)
     reactions = messaging.get_reactions([message["id"] for message in messages])
     fields = (
-        "id", "sender_id", "receiver_id", "kind", "body", "created_at", "status", "viewed_at",
+        "id", "sender_id", "receiver_id", "kind", "body", "created_at", "edited_at", "can_edit", "status", "viewed_at",
         "file_name", "file_mime", "file_size", "reply_to_id", "reply_sender_id", "reply_preview",
     )
     for message in messages:
@@ -471,6 +471,107 @@ def get_file(message_id):
     )
 
 
+@app.get("/api/stories")
+def get_stories():
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    return jsonify(messaging.list_stories(user["id"]))
+
+
+@app.post("/api/stories/uploads")
+def start_story_upload():
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    data = request.get_json(silent=True)
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"name", "mime", "size"}
+        or not isinstance(data.get("name"), str)
+        or not isinstance(data.get("mime"), str)
+        or not isinstance(data.get("size"), int)
+        or isinstance(data.get("size"), bool)
+    ):
+        return _json_error("Invalid story upload.")
+    ok, error, upload_id = messaging.create_story_upload(
+        user["id"], data["name"], data["mime"], data["size"],
+    )
+    if not ok:
+        return _json_error(error)
+    return jsonify({"upload_id": upload_id, "chunk_size": messaging.UPLOAD_CHUNK_BYTES}), 201
+
+
+@app.put("/api/stories/uploads/<upload_id>/<int:chunk_index>")
+def put_story_upload_chunk(upload_id, chunk_index):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    ok, error = messaging.store_story_upload_chunk(
+        user["id"], upload_id, chunk_index, request.get_data(cache=False),
+    )
+    if not ok:
+        return _json_error(error)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/stories/uploads/<upload_id>/complete")
+def finish_story_upload(upload_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    ok, error = messaging.complete_story_upload(user["id"], upload_id)
+    if not ok:
+        return _json_error(error)
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/stories/uploads/<upload_id>")
+def cancel_story_upload(upload_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    messaging.cancel_story_upload(user["id"], upload_id)
+    return jsonify({"ok": True})
+
+
+@app.get("/api/stories/<story_id>/media")
+def get_story_media(story_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    item = messaging.get_story_media(user["id"], story_id)
+    if item is None:
+        return _json_error("This story is no longer available.", 404)
+    name, mime, payload = item
+    response = send_file(
+        io.BytesIO(payload), mimetype=mime, as_attachment=False, download_name=name,
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@app.delete("/api/stories/<story_id>")
+def remove_story(story_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    if not messaging.delete_story(user["id"], story_id):
+        return _json_error("This story is no longer available.", 404)
+    return jsonify({"ok": True})
+
+
+@app.get("/api/cron/cleanup-stories")
+def cleanup_expired_stories():
+    cron_secret = os.environ.get("CRON_SECRET")
+    if cron_secret and not hmac.compare_digest(
+        request.headers.get("Authorization", ""),
+        f"Bearer {cron_secret}",
+    ):
+        return _json_error("Unauthorized.", 401)
+    return jsonify(messaging.cleanup_stories())
+
+
 @app.post("/api/messages/<message_id>/reaction")
 def set_reaction(message_id):
     user = _current_user()
@@ -492,6 +593,20 @@ def delete_message(message_id):
         return _json_error("Please log in again.", 401)
     if not messaging.delete_message(user["id"], message_id):
         return _json_error("You can only delete your own messages.", 404)
+    return jsonify({"ok": True})
+
+
+@app.put("/api/messages/<message_id>")
+def edit_message(message_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) != {"text"} or not isinstance(data.get("text"), str):
+        return _json_error("Provide a valid message text.")
+    ok, error = messaging.edit_message(user["id"], message_id, data["text"])
+    if not ok:
+        return _json_error(error, 403 if error.startswith("You can only") else 400)
     return jsonify({"ok": True})
 
 

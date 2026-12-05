@@ -47,7 +47,7 @@
         <button class="nav-button active" aria-label="Chats" title="Chats"><span>▣</span></button>
         <button class="nav-button" aria-label="Search people" title="Search people"><span>⌕</span></button>
         <button class="nav-button" aria-label="Exit chat" title="Exit chat"><span>‹</span></button>
-        <button class="nav-button" aria-label="Updates" title="Updates"><span>◉</span></button>
+        <button class="nav-button" id="stories-button" aria-label="Status stories" title="Status stories"><span>◉</span></button>
       </div>
       <div class="nav-bottom">
         <button class="nav-button nav-profile" id="rail-profile" aria-label="Profile" title="Profile"><span class="nav-avatar" id="rail-avatar">{{ (user.display_name or user.username)[:1]|upper }}</span></button>
@@ -57,7 +57,8 @@
       <header class="sidebar-top">
         <span class="chat-brand">ChatConnect</span>
         <div class="sidebar-actions">
-          <button class="icon-button" id="new-chat" aria-label="Find a person" title="Find a person">✎</button>
+          <button class="icon-button mobile-stories-action" id="mobile-stories-button" aria-label="Status stories" title="Status stories">◉</button>
+          <button class="icon-button" id="new-chat" aria-label="Edit profile" title="Edit profile">✎</button>
           <button class="icon-button" id="profile-menu" aria-label="More options" title="More options">⋮</button>
         </div>
       </header>
@@ -87,16 +88,26 @@
 
     <main class="conversation" id="conversation">
       <section class="welcome-screen" id="welcome-screen">
-        <div class="welcome-art">
-          <div class="art-orbit orbit-one"></div>
-          <div class="art-orbit orbit-two"></div>
-          <div class="art-chat-card"><span>Hey there</span><span class="art-check">✓✓</span></div>
-          <div class="art-chat-card art-chat-reply">Hey! 👋</div>
-          <div class="welcome-plant">✳</div>
+        <div class="welcome-call-card">
+          <div class="call-illustration" aria-hidden="true">
+            <div class="call-laptop">
+              <span class="call-window"></span>
+              <span class="call-menu-lines"><i></i><i></i><i></i></span>
+              <span class="call-phone-icon">☎</span>
+            </div>
+            <span class="call-laptop-base"></span>
+            <span class="call-mobile"><i></i></span>
+          </div>
+          <h2>Voice and video calls are ready</h2>
+          <p>Choose a conversation to make and join calls on ChatConnect.</p>
+          <button class="button button-primary welcome-call-button" id="welcome-call-button" type="button">Choose a chat</button>
         </div>
-        <h2>Conversations, without the noise.</h2>
-        <p>Pick a chat from the list, or search for someone to say hello.</p>
-        <div class="welcome-note"><span>🔒</span> Viewed messages disappear when either person leaves the chat. Unread messages stay.</div>
+        <div class="welcome-shortcuts" aria-label="Quick actions">
+          <button class="welcome-shortcut" id="welcome-search" type="button"><span class="welcome-shortcut-icon">⌕</span><span>Find people</span></button>
+          <button class="welcome-shortcut" id="welcome-stories" type="button"><span class="welcome-shortcut-icon">◉</span><span>Status stories</span></button>
+          <button class="welcome-shortcut" id="welcome-profile" type="button"><span class="welcome-shortcut-icon">♙</span><span>Your profile</span></button>
+          <button class="welcome-shortcut" id="welcome-new-call" type="button"><span class="welcome-shortcut-icon">☎</span><span>New call</span></button>
+        </div>
       </section>
 
       <section class="chat-screen hidden" id="chat-screen">
@@ -132,8 +143,45 @@
       </section>
     </main>
   </div>
+  <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="Mobile navigation">
+    <button class="mobile-tab active" type="button" data-mobile-tab="chats" aria-current="page"><span class="mobile-tab-icon">▣</span><span>Chats</span></button>
+    <button class="mobile-tab" type="button" data-mobile-tab="updates"><span class="mobile-tab-icon">◉</span><span>Updates</span></button>
+    <button class="mobile-tab" type="button" data-mobile-tab="people"><span class="mobile-tab-icon">♧</span><span>People</span></button>
+    <button class="mobile-tab" type="button" data-mobile-tab="calls"><span class="mobile-tab-icon">☎</span><span>Calls</span></button>
+    <button class="mobile-tab" type="button" data-mobile-tab="profile"><span class="mobile-tab-avatar" id="mobile-tab-avatar">{{ (user.display_name or user.username)[:1]|upper }}</span><span>You</span></button>
+  </nav>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <input id="story-file-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/ogg,video/quicktime" hidden>
+  <div class="modal-backdrop stories-backdrop hidden" id="stories-modal">
+    <section class="stories-dialog" role="dialog" aria-modal="true" aria-labelledby="stories-title">
+      <header class="modal-header">
+        <div><span class="eyebrow">MOMENTS THAT PASS</span><h2 id="stories-title">Status stories</h2></div>
+        <button class="icon-button" data-close-stories aria-label="Close stories">×</button>
+      </header>
+      <div class="stories-own" id="stories-own"></div>
+      <h3 class="stories-section-title">Recent updates</h3>
+      <div class="stories-list" id="stories-list" aria-live="polite"></div>
+      <p class="stories-expiry-note">Stories are shared with people you’ve chatted with and disappear after 24 hours.</p>
+    </section>
+  </div>
+  <div class="story-viewer-backdrop hidden" id="story-viewer">
+    <section class="story-viewer" role="dialog" aria-modal="true" aria-labelledby="story-viewer-name">
+      <header class="story-viewer-header">
+        <div><strong id="story-viewer-name"></strong><small id="story-viewer-time"></small></div>
+        <div class="story-viewer-actions">
+          <button class="button button-quiet hidden" id="delete-story" type="button">Delete</button>
+          <button class="icon-button" id="close-story-viewer" aria-label="Close story">×</button>
+        </div>
+      </header>
+      <div class="story-viewer-stage" id="story-viewer-stage"></div>
+      <footer class="story-viewer-footer">
+        <button class="button button-quiet" id="previous-story" type="button">Previous</button>
+        <span id="story-viewer-count"></span>
+        <button class="button button-quiet" id="next-story" type="button">Next</button>
+      </footer>
+    </section>
+  </div>
   <div class="call-backdrop hidden" id="call-overlay">
     <section class="call-dialog" role="dialog" aria-modal="true" aria-labelledby="call-title">
       <header class="call-header">
@@ -167,6 +215,23 @@
         <label class="profile-label">Username<div class="username-field">@{{ user.username }}<span>Can't be changed</span></div></label>
         <label class="theme-switch-row"><span><strong>Dark appearance</strong><small>Give your chats a softer glow.</small></span><input type="checkbox" id="theme-toggle" {% if user.theme == 'dark' %}checked{% endif %}><span class="switch"></span></label>
         <div class="profile-buttons"><button type="button" class="button button-quiet" id="logout-button">Log out</button><button type="submit" class="button button-primary">Save changes</button></div>
+      </form>
+    </section>
+  </div>
+  <div class="modal-backdrop hidden" id="edit-message-modal">
+    <section class="edit-message-modal" role="dialog" aria-modal="true" aria-labelledby="edit-message-title">
+      <header class="modal-header">
+        <div><span class="eyebrow">MESSAGE OPTIONS</span><h2 id="edit-message-title">Edit message</h2></div>
+        <button class="icon-button" type="button" data-close-edit-message aria-label="Close">×</button>
+      </header>
+      <form id="edit-message-form">
+        <label class="edit-message-label" for="edit-message-text">Your message</label>
+        <textarea id="edit-message-text" maxlength="1000" required aria-label="Edit message text"></textarea>
+        <p class="edit-message-note">You can edit a message for up to 5 minutes after sending.</p>
+        <div class="edit-message-buttons">
+          <button class="button button-quiet" type="button" data-close-edit-message>Cancel</button>
+          <button class="button button-primary" type="submit" id="save-message-edit">Save changes</button>
+        </div>
       </form>
     </section>
   </div>

@@ -27,7 +27,7 @@ To expose the app on a network, set `HOST=0.0.0.0` and `PORT` as needed. Use HTT
 
 ## Use
 
-Create an account with a display name, a 3-20 character username, and a password of at least 8 characters. Search for a username to start a conversation. The interface supports text, emoji, stickers, file attachments (up to 50 MB each), replies, reactions, profile photos, and light/dark appearance.
+Create an account with a display name, a 3-20 character username, and a password of at least 8 characters. Search for a username to start a conversation. The interface supports text, emoji, stickers, file attachments (up to 50 MB each), replies, reactions, profile photos, and light/dark appearance. Your own text messages can be edited for five minutes after sending; files, stickers, and other people's messages cannot be edited. Status stories support photos and videos up to the configured attachment limit, are shared with existing chat contacts, and expire after 24 hours.
 
 Messages are marked as seen when the recipient opens the conversation. Viewed messages are removed when either person leaves the chat; unseen messages remain available for offline delivery. Files and reactions are removed with their messages.
 
@@ -60,5 +60,7 @@ Never commit real credentials. TURN settings are passed to authenticated browser
 Import this repository into Vercel and deploy with the default Python/Flask settings; Vercel detects `app.py` and reads dependencies from `requirements.txt`. Static assets are in `public/static` so Vercel can serve them directly.
 
 Connect a Neon Postgres database to the Vercel project and make sure it provides `DATABASE_URL` in the Production environment. Add `CHATCONNECT_ENCRYPTION_KEY` as a Vercel secret containing exactly 64 hexadecimal characters (generate one with `python -c "import secrets; print(secrets.token_hex(32))"`). The app refuses to start on Vercel without both settings rather than silently using temporary storage. The database stores accounts, sessions, conversations, and messages; passwords remain scrypt-hashed. Keep the encryption key backed up and unchanged or encrypted messages and files cannot be decrypted.
+
+Vercel runs the configured daily story cleanup job. Expired stories are excluded and purged whenever the story list or media is requested; the scheduled cleanup also removes expired media when nobody opens the app.
 
 The existing local SQLite database is not imported automatically. Existing local accounts and data will not appear in Neon unless they are deliberately migrated. Vercel's request-body limits may also be lower than the app's 50 MB attachment limit.

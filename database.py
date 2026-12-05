@@ -28,7 +28,7 @@ DB_PATH = os.environ.get("CHATCONNECT_DB", "chatconnect.db")
 DATABASE_URL = os.environ.get("DATABASE_URL")
 SESSION_HOURS = 12
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
-DB_SCHEMA_VERSION = 5
+DB_SCHEMA_VERSION = 7
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS messages (
     receiver_id TEXT NOT NULL REFERENCES users(id),
     body        TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL,
+    edited_at   TEXT,
     status      TEXT NOT NULL DEFAULT 'sent',
     kind        TEXT NOT NULL DEFAULT 'text',   -- text | sticker | file
     file_name   TEXT,
@@ -73,6 +74,32 @@ CREATE TABLE IF NOT EXISTS message_uploads (
 );
 CREATE TABLE IF NOT EXISTS message_upload_chunks (
     upload_id   TEXT NOT NULL REFERENCES message_uploads(id) ON DELETE CASCADE,
+    chunk_index INTEGER NOT NULL,
+    chunk_data  BLOB NOT NULL,
+    PRIMARY KEY (upload_id, chunk_index)
+);
+CREATE TABLE IF NOT EXISTS stories (
+    id          TEXT PRIMARY KEY,
+    owner_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    file_name   TEXT NOT NULL,
+    file_mime   TEXT NOT NULL,
+    file_size   INTEGER NOT NULL,
+    media_data  BLOB NOT NULL,
+    created_at  TEXT NOT NULL,
+    expires_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stories_expiry ON stories(expires_at);
+CREATE TABLE IF NOT EXISTS story_uploads (
+    id          TEXT PRIMARY KEY,
+    owner_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    file_name   TEXT NOT NULL,
+    file_mime   TEXT NOT NULL,
+    file_size   INTEGER NOT NULL,
+    chunk_count INTEGER NOT NULL,
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS story_upload_chunks (
+    upload_id   TEXT NOT NULL REFERENCES story_uploads(id) ON DELETE CASCADE,
     chunk_index INTEGER NOT NULL,
     chunk_data  BLOB NOT NULL,
     PRIMARY KEY (upload_id, chunk_index)
@@ -164,6 +191,7 @@ _POSTGRES_SCHEMA = (
     )
     .replace("body        TEXT NOT NULL DEFAULT '',", "body        BYTEA NOT NULL DEFAULT ''::bytea,")
     .replace("file_data   BLOB,", "file_data   BYTEA,")
+    .replace("media_data  BLOB NOT NULL,", "media_data  BYTEA NOT NULL,")
     .replace("chunk_data  BLOB NOT NULL,", "chunk_data  BYTEA NOT NULL,")
     .replace(" REAL", " DOUBLE PRECISION")
     .replace(
@@ -207,6 +235,7 @@ def init_db():
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_data BYTEA",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS theme TEXT NOT NULL DEFAULT 'light'",
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'text'",
+            "ALTER TABLE messages ADD COLUMN IF NOT EXISTS edited_at TEXT",
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS file_name TEXT",
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS file_mime TEXT",
             "ALTER TABLE messages ADD COLUMN IF NOT EXISTS file_size INTEGER",
@@ -265,7 +294,7 @@ def init_db():
     have_msg = {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
     for name, ddl in [("kind", "TEXT NOT NULL DEFAULT 'text'"), ("file_name", "TEXT"), ("file_mime", "TEXT"),
                       ("file_size", "INTEGER"), ("file_data", "BLOB"), ("viewed_at", "TEXT"),
-                      ("reply_to_id", "TEXT"), ("client_message_id", "TEXT")]:
+                      ("reply_to_id", "TEXT"), ("client_message_id", "TEXT"), ("edited_at", "TEXT")]:
         if name not in have_msg:
             conn.execute(f"ALTER TABLE messages ADD COLUMN {name} {ddl}")
     conn.execute(

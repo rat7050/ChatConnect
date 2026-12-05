@@ -2,6 +2,7 @@
   const config = window.CHATCONNECT;
   const shell = document.getElementById("app-shell");
   const list = document.getElementById("contact-list");
+  const mobileBottomNav = document.getElementById("mobile-bottom-nav");
   const search = document.getElementById("contact-search");
   const searchWrap = document.querySelector(".search-wrap");
   const welcome = document.getElementById("welcome-screen");
@@ -14,11 +15,24 @@
   const emojiPanel = document.getElementById("emoji-panel");
   const toastNode = document.getElementById("toast");
   const modal = document.getElementById("profile-modal");
+  const storiesModal = document.getElementById("stories-modal");
+  const storiesOwn = document.getElementById("stories-own");
+  const storiesList = document.getElementById("stories-list");
+  const storyFileInput = document.getElementById("story-file-input");
+  const storyViewer = document.getElementById("story-viewer");
+  const storyViewerStage = document.getElementById("story-viewer-stage");
+  const editMessageModal = document.getElementById("edit-message-modal");
+  const editMessageText = document.getElementById("edit-message-text");
   const dayFormatter = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
   const timeFormatter = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
   let contacts = [];
+  let stories = [];
+  let currentStoryGroup = [];
+  let currentStoryIndex = 0;
+  let storyUploadBusy = false;
   let activePeer = null;
   let currentMessages = [];
+  let editingMessageId = null;
   let replyTo = null;
   let pendingFiles = [];
   let activeFilter = "all";
@@ -44,9 +58,22 @@
   })[char]);
   const avatarColors = ["#d9eee0", "#dce9f4", "#f0e5d7", "#e7e0f2", "#f2e1e4", "#e5eccf"];
   const avatarInk = ["#347d5f", "#397298", "#967044", "#765e9b", "#9c6470", "#687d3b"];
+  const storyMimeTypes = new Set([
+    "image/jpeg", "image/png", "image/webp", "image/gif",
+    "video/mp4", "video/webm", "video/ogg", "video/quicktime",
+  ]);
 
   function initials(name) {
     return [...(name || "?").trim()][0]?.toUpperCase() || "?";
+  }
+
+  function setMobileTab(tabName) {
+    mobileBottomNav.querySelectorAll("[data-mobile-tab]").forEach((button) => {
+      const selected = button.dataset.mobileTab === tabName;
+      button.classList.toggle("active", selected);
+      if (selected) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    });
   }
 
   function avatarHtml(name, username, className = "avatar") {
@@ -102,7 +129,7 @@
     const image = new Image();
     image.alt = "Profile photo";
     image.onload = () => {
-      ["rail-avatar", "profile-avatar"].forEach((id) => {
+      ["rail-avatar", "profile-avatar", "mobile-tab-avatar"].forEach((id) => {
         const avatar = document.getElementById(id);
         if (avatar) avatar.replaceChildren(image.cloneNode());
       });
@@ -186,6 +213,176 @@
     }
   }
 
+  function renderStories() {
+    const mine = stories.filter((story) => story.owner_id === config.userId);
+    const latestMine = mine[0];
+    const myName = config.displayName || config.username;
+    storiesOwn.innerHTML = `
+      <div class="stories-own-row">
+        <button class="story-entry" data-story-owner="${escapeHtml(config.userId)}" ${mine.length ? "" : "disabled"}>
+          <span class="story-entry-avatar">${avatarHtml(myName, config.username)}</span>
+          <span class="story-entry-copy"><strong>Your status</strong>
+            <small>${latestMine ? `Updated ${escapeHtml(readableDate(latestMine.created_at))}` : "Share a photo or video"}</small>
+          </span>
+        </button>
+        <button class="button button-primary story-add-button" id="add-story" type="button">＋ Add</button>
+      </div>`;
+
+    const groups = new Map();
+    for (const story of stories) {
+      if (story.owner_id === config.userId) continue;
+      if (!groups.has(story.owner_id)) groups.set(story.owner_id, []);
+      groups.get(story.owner_id).push(story);
+    }
+    if (!groups.size) {
+      storiesList.innerHTML = `<div class="stories-empty">No recent stories from your chat contacts.</div>`;
+      return;
+    }
+    storiesList.innerHTML = [...groups.entries()].map(([ownerId, group]) => {
+      const story = group[0];
+      const name = story.display_name || story.username;
+      const count = group.length;
+      return `<button class="story-entry" data-story-owner="${escapeHtml(ownerId)}">
+        <span class="story-entry-avatar">${avatarHtml(name, story.username)}</span>
+        <span class="story-entry-copy"><strong>${escapeHtml(name)}</strong>
+          <small>${escapeHtml(readableDate(story.created_at))}${count > 1 ? ` · ${count} stories` : ""}</small>
+        </span>
+      </button>`;
+    }).join("");
+  }
+
+  async function loadStories() {
+    try {
+      stories = await api("/api/stories");
+      renderStories();
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  function showStories() {
+    storiesModal.classList.remove("hidden");
+    setMobileTab("updates");
+    document.querySelector('.nav-button[aria-label="Chats"]').classList.remove("active");
+    document.getElementById("stories-button").classList.add("active");
+    void loadStories();
+  }
+
+  function closeStories() {
+    storiesModal.classList.add("hidden");
+    setMobileTab("chats");
+    document.getElementById("stories-button").classList.remove("active");
+    document.querySelector('.nav-button[aria-label="Chats"]').classList.add("active");
+  }
+
+  function openStoryOwner(ownerId, showLatest = false) {
+    currentStoryGroup = stories
+      .filter((story) => story.owner_id === ownerId)
+      .sort((left, right) => left.created_at.localeCompare(right.created_at));
+    if (!currentStoryGroup.length) return;
+    currentStoryIndex = showLatest ? currentStoryGroup.length - 1 : 0;
+    storyViewer.classList.remove("hidden");
+    renderStoryViewer();
+  }
+
+  function renderStoryViewer() {
+    const story = currentStoryGroup[currentStoryIndex];
+    if (!story) return;
+    const name = story.owner_id === config.userId
+      ? "Your status"
+      : story.display_name || story.username;
+    document.getElementById("story-viewer-name").textContent = name;
+    document.getElementById("story-viewer-time").textContent = readableDate(story.created_at);
+    document.getElementById("story-viewer-count").textContent =
+      `${currentStoryIndex + 1} of ${currentStoryGroup.length}`;
+    document.getElementById("previous-story").disabled = currentStoryIndex === 0;
+    document.getElementById("next-story").disabled = currentStoryIndex === currentStoryGroup.length - 1;
+    document.getElementById("delete-story").classList.toggle("hidden", story.owner_id !== config.userId);
+    storyViewerStage.replaceChildren();
+    const media = document.createElement(story.file_mime.startsWith("video/") ? "video" : "img");
+    media.src = `/api/stories/${encodeURIComponent(story.id)}/media`;
+    if (media instanceof HTMLVideoElement) {
+      media.controls = true;
+      media.autoplay = true;
+      media.playsInline = true;
+      media.preload = "metadata";
+    } else {
+      media.alt = `Status from ${name}`;
+    }
+    storyViewerStage.appendChild(media);
+  }
+
+  function closeStoryViewer() {
+    storyViewer.classList.add("hidden");
+    storyViewerStage.replaceChildren();
+    currentStoryGroup = [];
+    currentStoryIndex = 0;
+  }
+
+  async function uploadStory(file) {
+    if (!file) return;
+    if (!storyMimeTypes.has(file.type)) {
+      toast("Choose a JPG, PNG, WebP, GIF, MP4, WebM, OGG, or MOV file.");
+      return;
+    }
+    if (file.size > Number(config.maxFileBytes)) {
+      toast(`Stories must be ${Math.round(Number(config.maxFileBytes) / (1024 * 1024))} MB or smaller.`);
+      return;
+    }
+    if (storyUploadBusy) return;
+    storyUploadBusy = true;
+    let uploadId;
+    try {
+      const upload = await api("/api/stories/uploads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: file.name, mime: file.type, size: file.size }),
+        timeoutMs: 20000,
+      });
+      uploadId = upload.upload_id;
+      const addButton = document.getElementById("add-story");
+      if (addButton) {
+        addButton.disabled = true;
+        addButton.textContent = "Uploading…";
+      }
+      const chunkSize = Number(upload.chunk_size);
+      if (!chunkSize) throw new Error("The server returned an invalid upload chunk size.");
+      for (let offset = 0, index = 0; offset < file.size; offset += chunkSize, index += 1) {
+        await api(`/api/stories/uploads/${encodeURIComponent(uploadId)}/${index}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: file.slice(offset, offset + chunkSize),
+          timeoutMs: 30000,
+        });
+      }
+      await api(`/api/stories/uploads/${encodeURIComponent(uploadId)}/complete`, {
+        method: "POST",
+        timeoutMs: 30000,
+      });
+      uploadId = null;
+      toast("Story posted. It will disappear after 24 hours.");
+      await loadStories();
+    } catch (error) {
+      if (uploadId) {
+        try {
+          await api(`/api/stories/uploads/${encodeURIComponent(uploadId)}`, { method: "DELETE" });
+        } catch (cleanupError) {
+          toast(`${error.message} Temporary story cleanup failed: ${cleanupError.message}`);
+          return;
+        }
+      }
+      toast(error.message);
+    } finally {
+      storyUploadBusy = false;
+      storyFileInput.value = "";
+      const addButton = document.getElementById("add-story");
+      if (addButton) {
+        addButton.disabled = false;
+        addButton.textContent = "＋ Add";
+      }
+    }
+  }
+
   async function deleteMessage(messageId) {
     if (!window.confirm("Delete this message?")) return;
     try {
@@ -195,6 +392,54 @@
       await loadContacts();
     } catch (error) {
       toast(error.message);
+    }
+  }
+
+  function beginEditMessage(messageId) {
+    const message = currentMessages.find((item) => item.id === messageId);
+    if (!message || !message.can_edit || message.kind !== "text") {
+      toast("Messages can only be edited within 5 minutes.");
+      return;
+    }
+    editingMessageId = messageId;
+    editMessageText.value = message.body || "";
+    editMessageModal.classList.remove("hidden");
+    editMessageText.focus();
+    editMessageText.setSelectionRange(editMessageText.value.length, editMessageText.value.length);
+  }
+
+  function closeEditMessage() {
+    editMessageModal.classList.add("hidden");
+    editingMessageId = null;
+    editMessageText.value = "";
+  }
+
+  async function saveMessageEdit(event) {
+    event.preventDefault();
+    if (!editingMessageId) return;
+    const text = editMessageText.value.trim();
+    if (!text) {
+      toast("Message cannot be empty.");
+      editMessageText.focus();
+      return;
+    }
+    const saveButton = document.getElementById("save-message-edit");
+    saveButton.disabled = true;
+    try {
+      await api(`/api/messages/${encodeURIComponent(editingMessageId)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      closeEditMessage();
+      await refreshConversation();
+      await loadContacts();
+      toast("Message edited.");
+    } catch (error) {
+      toast(error.message);
+      if (error.status === 400 || error.status === 403) await refreshConversation();
+    } finally {
+      saveButton.disabled = false;
     }
   }
 
@@ -384,6 +629,7 @@
     const time = timeFormatter.format(new Date(message.created_at));
     const read = Boolean(message.viewed_at);
     const ticks = mine ? `<span class="message-ticks${read ? " seen" : ""}" title="${read ? "Seen" : message.status === "delivered" ? "Delivered" : "Sent"}">${read || message.status === "delivered" ? "✓✓" : "✓"}</span>` : "";
+    const edited = message.edited_at ? `<span class="message-edited">edited</span>` : "";
     let quote = "";
     if (message.reply_to_id) {
       const originalAuthor = message.reply_sender_id === config.userId ? "You"
@@ -398,9 +644,9 @@
     } else body = escapeHtml(message.body || "");
 
     return `<article class="${rowClass}" data-message-id="${escapeHtml(message.id)}">
-      <div class="message-content"><div class="bubble">${quote}<div class="message-body">${body}</div><span class="bubble-meta">${escapeHtml(time)}${ticks}</span></div>
+      <div class="message-content"><div class="bubble">${quote}<div class="message-body">${body}</div><span class="bubble-meta">${escapeHtml(time)}${edited}${ticks}</span></div>
       ${reactionMarkup(message)}
-      <div class="message-actions"><button class="message-action" data-reply-message="${escapeHtml(message.id)}">↩ Reply</button><button class="message-action" data-open-reactions="${escapeHtml(message.id)}">☺ React</button>${mine ? `<button class="message-action message-delete-action" data-delete-message="${escapeHtml(message.id)}">🗑 Delete</button>` : ""}</div></div>
+      <div class="message-actions"><button class="message-action" data-reply-message="${escapeHtml(message.id)}">↩ Reply</button><button class="message-action" data-open-reactions="${escapeHtml(message.id)}">☺ React</button>${mine && message.can_edit && message.kind === "text" ? `<button class="message-action" data-edit-message="${escapeHtml(message.id)}">✎ Edit</button>` : ""}${mine ? `<button class="message-action message-delete-action" data-delete-message="${escapeHtml(message.id)}">🗑 Delete</button>` : ""}</div></div>
     </article>`;
   }
 
@@ -473,6 +719,7 @@
     closeReply();
     emojiPanel.classList.add("hidden");
     shell.classList.add("chat-open");
+    setMobileTab("chats");
     welcome.classList.add("hidden");
     chatScreen.classList.remove("hidden");
     const name = peer.display_name || peer.username;
@@ -501,6 +748,7 @@
     closeReply();
     emojiPanel.classList.add("hidden");
     shell.classList.remove("chat-open");
+    setMobileTab("chats");
     welcome.classList.remove("hidden");
     chatScreen.classList.add("hidden");
   }
@@ -714,8 +962,10 @@
       const letter = initials(config.displayName);
       const railAvatar = document.getElementById("rail-avatar");
       const profileAvatar = document.getElementById("profile-avatar");
+      const mobileTabAvatar = document.getElementById("mobile-tab-avatar");
       if (railAvatar) railAvatar.textContent = letter;
       if (profileAvatar) profileAvatar.textContent = letter;
+      if (mobileTabAvatar) mobileTabAvatar.textContent = letter;
       loadProfileAvatar();
       modal.classList.add("hidden");
       toast("Profile saved.");
@@ -732,6 +982,11 @@
   });
 
   messageArea.addEventListener("click", (event) => {
+    const editButton = event.target.closest("[data-edit-message]");
+    if (editButton) {
+      beginEditMessage(editButton.dataset.editMessage);
+      return;
+    }
     const deleteButton = event.target.closest("[data-delete-message]");
     if (deleteButton) {
       deleteMessage(deleteButton.dataset.deleteMessage);
@@ -855,14 +1110,114 @@
     renderContacts();
   }));
   document.querySelector('.nav-button[aria-label="Search people"]').addEventListener("click", focusContactSearch);
-  document.getElementById("new-chat").addEventListener("click", focusContactSearch);
+  mobileBottomNav.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-mobile-tab]");
+    if (!button) return;
+    switch (button.dataset.mobileTab) {
+      case "chats":
+        setMobileTab("chats");
+        if (!storiesModal.classList.contains("hidden")) closeStories();
+        break;
+      case "updates":
+        showStories();
+        break;
+      case "people":
+        setMobileTab("people");
+        focusContactSearch();
+        break;
+      case "calls":
+        setMobileTab("calls");
+        focusContactSearch();
+        toast("Choose a conversation to start a call.");
+        break;
+      case "profile":
+        setMobileTab("profile");
+        modal.classList.remove("hidden");
+        break;
+      default:
+        break;
+    }
+  });
+  document.getElementById("welcome-search").addEventListener("click", focusContactSearch);
+  document.getElementById("welcome-call-button").addEventListener("click", focusContactSearch);
+  document.getElementById("welcome-stories").addEventListener("click", showStories);
+  document.getElementById("welcome-profile").addEventListener("click", () => modal.classList.remove("hidden"));
+  document.getElementById("welcome-new-call").addEventListener("click", () => {
+    focusContactSearch();
+    toast("Choose a conversation to start a call.");
+  });
+  document.getElementById("new-chat").addEventListener("click", () => modal.classList.remove("hidden"));
   document.getElementById("rail-profile").addEventListener("click", () => modal.classList.remove("hidden"));
   document.getElementById("profile-menu").addEventListener("click", () => modal.classList.remove("hidden"));
   document.querySelectorAll("[data-close-modal]").forEach((button) => button.addEventListener("click", () => modal.classList.add("hidden")));
+  document.getElementById("stories-button").addEventListener("click", showStories);
+  document.getElementById("mobile-stories-button").addEventListener("click", showStories);
+  document.querySelectorAll("[data-close-stories]").forEach((button) => {
+    button.addEventListener("click", closeStories);
+  });
+  storiesModal.addEventListener("click", (event) => {
+    if (event.target === storiesModal) closeStories();
+  });
+  storiesOwn.addEventListener("click", (event) => {
+    if (event.target.closest("#add-story")) {
+      storyFileInput.click();
+      return;
+    }
+    const entry = event.target.closest("[data-story-owner]");
+    if (entry && !entry.disabled) openStoryOwner(entry.dataset.storyOwner, true);
+  });
+  storiesList.addEventListener("click", (event) => {
+    const entry = event.target.closest("[data-story-owner]");
+    if (entry) openStoryOwner(entry.dataset.storyOwner);
+  });
+  storyFileInput.addEventListener("change", () => {
+    void uploadStory(storyFileInput.files[0]);
+  });
+  document.getElementById("close-story-viewer").addEventListener("click", closeStoryViewer);
+  storyViewer.addEventListener("click", (event) => {
+    if (event.target === storyViewer) closeStoryViewer();
+  });
+  document.getElementById("previous-story").addEventListener("click", () => {
+    if (currentStoryIndex > 0) {
+      currentStoryIndex -= 1;
+      renderStoryViewer();
+    }
+  });
+  document.getElementById("next-story").addEventListener("click", () => {
+    if (currentStoryIndex < currentStoryGroup.length - 1) {
+      currentStoryIndex += 1;
+      renderStoryViewer();
+    }
+  });
+  document.getElementById("delete-story").addEventListener("click", async () => {
+    const story = currentStoryGroup[currentStoryIndex];
+    if (!story || story.owner_id !== config.userId) return;
+    try {
+      await api(`/api/stories/${encodeURIComponent(story.id)}`, { method: "DELETE" });
+      closeStoryViewer();
+      await loadStories();
+      toast("Story deleted.");
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (!editMessageModal.classList.contains("hidden")) closeEditMessage();
+    else if (!storyViewer.classList.contains("hidden")) closeStoryViewer();
+    else if (!storiesModal.classList.contains("hidden")) closeStories();
+  });
   modal.addEventListener("click", (event) => {
     if (event.target === modal) modal.classList.add("hidden");
   });
   document.getElementById("profile-form").addEventListener("submit", saveProfile);
+  document.getElementById("edit-message-form").addEventListener("submit", saveMessageEdit);
+  document.querySelectorAll("[data-close-edit-message]").forEach((button) => {
+    button.addEventListener("click", closeEditMessage);
+  });
+  editMessageModal.addEventListener("click", (event) => {
+    if (event.target === editMessageModal) closeEditMessage();
+  });
   document.getElementById("avatar-input").addEventListener("change", (event) => {
     const file = event.target.files[0];
     if (!file) return;

@@ -123,6 +123,13 @@ else:
     MAX_FILE_MB = 50
 MAX_FILE_BYTES = MAX_FILE_MB * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 3 * 1024 * 1024
+STORY_LIFETIME = timedelta(hours=24)
+STORY_MIME_TYPES = frozenset({
+    "image/jpeg", "image/png", "image/webp", "image/gif",
+    "video/mp4", "video/webm", "video/ogg", "video/quicktime",
+})
+STORY_UPLOAD_TIMEOUT = timedelta(hours=1)
+MESSAGE_EDIT_WINDOW = timedelta(minutes=5)
 PRESENCE_TIMEOUT = 30  # seconds without a sign of life = the user has left the chat
 TYPING_TIMEOUT = 4  # seconds without a typing update = the user stopped typing
 
@@ -225,6 +232,37 @@ def send_message(sender_id, receiver_id, text, reply_to_id=None, client_message_
         receiver_id, sender_id, body=encrypted_body, kind="text",
         reply_to_id=reply_to_id, client_message_id=client_message_id,
     )
+
+
+def edit_message(user_id, message_id, text):
+    cleaned = clean_text(text)
+    if cleaned is None:
+        return False, f"Message must be 1-{MAX_LENGTH} characters."
+    cutoff = (
+        datetime.now(timezone.utc) - MESSAGE_EDIT_WINDOW
+    ).isoformat()
+    with get_conn() as conn:
+        message = conn.execute(
+            "SELECT receiver_id, created_at FROM messages "
+            "WHERE id = ? AND sender_id = ? AND kind = 'text'",
+            (message_id, user_id),
+        ).fetchone()
+        if message is None:
+            return False, "You can only edit your own text messages."
+        if message["created_at"] < cutoff:
+            return False, "Messages can only be edited within 5 minutes."
+        edited_at = now_iso()
+        result = conn.execute(
+            "UPDATE messages SET body = ?, edited_at = ? "
+            "WHERE id = ? AND sender_id = ? AND kind = 'text' AND created_at >= ?",
+            (
+                crypto.encrypt_text(cleaned, user_id, message["receiver_id"]),
+                edited_at, message_id, user_id, cutoff,
+            ),
+        )
+        if result.rowcount != 1:
+            return False, "Messages can only be edited within 5 minutes."
+    return True, ""
 
 
 def send_sticker(sender_id, receiver_id, sticker_id, reply_to_id=None):
@@ -344,6 +382,160 @@ def cancel_file_upload(user_id, upload_id):
         )
 
 
+def create_story_upload(owner_id, name, mime, size):
+    if not isinstance(size, int) or isinstance(size, bool) or not 0 < size <= MAX_FILE_BYTES:
+        return False, f"Stories must be 1 byte-{MAX_FILE_MB} MB.", None
+    if not isinstance(mime, str) or mime not in STORY_MIME_TYPES:
+        return False, "Choose a JPG, PNG, WebP, GIF, MP4, WebM, OGG, or MOV file.", None
+    name = _clean_filename(name)
+    upload_id = str(uuid.uuid4())
+    chunk_count = (size + UPLOAD_CHUNK_BYTES - 1) // UPLOAD_CHUNK_BYTES
+    cutoff = (datetime.now(timezone.utc) - STORY_UPLOAD_TIMEOUT).isoformat(timespec="seconds")
+    with get_conn() as conn:
+        conn.execute("DELETE FROM story_uploads WHERE created_at < ?", (cutoff,))
+        active = conn.execute(
+            "SELECT COUNT(*) AS count FROM story_uploads WHERE owner_id = ?", (owner_id,)
+        ).fetchone()["count"]
+        if active >= 3:
+            return False, "Too many unfinished story uploads. Try again shortly.", None
+        conn.execute(
+            "INSERT INTO story_uploads "
+            "(id, owner_id, file_name, file_mime, file_size, chunk_count, created_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (upload_id, owner_id, name, mime, size, chunk_count, now_iso()),
+        )
+    return True, "", upload_id
+
+
+def store_story_upload_chunk(owner_id, upload_id, chunk_index, data):
+    if not isinstance(data, bytes):
+        return False, "Invalid story data."
+    with get_conn() as conn:
+        upload = conn.execute(
+            "SELECT file_size, chunk_count FROM story_uploads WHERE id = ? AND owner_id = ?",
+            (upload_id, owner_id),
+        ).fetchone()
+        if upload is None:
+            return False, "This story upload is no longer available."
+        if not isinstance(chunk_index, int) or not 0 <= chunk_index < upload["chunk_count"]:
+            return False, "Invalid story chunk."
+        expected_size = min(
+            UPLOAD_CHUNK_BYTES, upload["file_size"] - chunk_index * UPLOAD_CHUNK_BYTES
+        )
+        if len(data) != expected_size:
+            return False, "The uploaded story chunk has an invalid size."
+        conn.execute(
+            "INSERT INTO story_upload_chunks (upload_id, chunk_index, chunk_data) VALUES (?,?,?) "
+            "ON CONFLICT(upload_id, chunk_index) DO UPDATE SET chunk_data = excluded.chunk_data",
+            (upload_id, chunk_index, data),
+        )
+    return True, ""
+
+
+def complete_story_upload(owner_id, upload_id):
+    with get_conn() as conn:
+        upload = conn.execute(
+            "SELECT * FROM story_uploads WHERE id = ? AND owner_id = ?",
+            (upload_id, owner_id),
+        ).fetchone()
+        if upload is None:
+            return False, "This story upload is no longer available."
+        chunks = conn.execute(
+            "SELECT chunk_index, chunk_data FROM story_upload_chunks "
+            "WHERE upload_id = ? ORDER BY chunk_index",
+            (upload_id,),
+        ).fetchall()
+        if len(chunks) != upload["chunk_count"] or any(
+            chunk["chunk_index"] != index for index, chunk in enumerate(chunks)
+        ):
+            return False, "The story upload is incomplete. Please try again."
+        payload = b"".join(bytes(chunk["chunk_data"]) for chunk in chunks)
+        if len(payload) != upload["file_size"]:
+            return False, "The uploaded story size did not match. Please try again."
+        created_at = datetime.now(timezone.utc)
+        conn.execute(
+            "INSERT INTO stories "
+            "(id, owner_id, file_name, file_mime, file_size, media_data, created_at, expires_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (
+                str(uuid.uuid4()), owner_id, upload["file_name"], upload["file_mime"],
+                upload["file_size"], crypto.encrypt_bytes(payload, owner_id, owner_id),
+                created_at.isoformat(timespec="seconds"),
+                (created_at + STORY_LIFETIME).isoformat(timespec="seconds"),
+            ),
+        )
+        conn.execute("DELETE FROM story_uploads WHERE id = ?", (upload_id,))
+    return True, ""
+
+
+def cancel_story_upload(owner_id, upload_id):
+    with get_conn() as conn:
+        conn.execute(
+            "DELETE FROM story_uploads WHERE id = ? AND owner_id = ?", (upload_id, owner_id)
+        )
+
+
+def cleanup_stories():
+    now = now_iso()
+    upload_cutoff = (
+        datetime.now(timezone.utc) - STORY_UPLOAD_TIMEOUT
+    ).isoformat(timespec="seconds")
+    with get_conn() as conn:
+        expired = conn.execute("DELETE FROM stories WHERE expires_at <= ?", (now,)).rowcount
+        uploads = conn.execute(
+            "DELETE FROM story_uploads WHERE created_at < ?", (upload_cutoff,)
+        ).rowcount
+    return {"stories": expired, "uploads": uploads}
+
+
+def list_stories(user_id):
+    now = now_iso()
+    upload_cutoff = (
+        datetime.now(timezone.utc) - STORY_UPLOAD_TIMEOUT
+    ).isoformat(timespec="seconds")
+    with get_conn() as conn:
+        conn.execute("DELETE FROM stories WHERE expires_at <= ?", (now,))
+        conn.execute(
+            "DELETE FROM story_uploads WHERE created_at < ?", (upload_cutoff,)
+        )
+        rows = conn.execute(
+            "SELECT s.id, s.owner_id, s.file_name, s.file_mime, s.file_size, "
+            "s.created_at, s.expires_at, u.username, u.display_name "
+            "FROM stories s JOIN users u ON u.id = s.owner_id "
+            "WHERE s.expires_at > ? AND (s.owner_id = ? OR EXISTS ("
+            "SELECT 1 FROM conversations c WHERE c.user_id = ? AND c.peer_id = s.owner_id)) "
+            "ORDER BY s.created_at DESC",
+            (now, user_id, user_id),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_story_media(user_id, story_id):
+    now = now_iso()
+    with get_conn() as conn:
+        conn.execute("DELETE FROM stories WHERE expires_at <= ?", (now,))
+        row = conn.execute(
+            "SELECT s.owner_id, s.file_name, s.file_mime, s.media_data "
+            "FROM stories s WHERE s.id = ? AND s.expires_at > ? AND "
+            "(s.owner_id = ? OR EXISTS (SELECT 1 FROM conversations c "
+            "WHERE c.user_id = ? AND c.peer_id = s.owner_id))",
+            (story_id, now, user_id, user_id),
+        ).fetchone()
+    if row is None:
+        return None
+    payload = crypto.decrypt_bytes(bytes(row["media_data"]), row["owner_id"], row["owner_id"])
+    return row["file_name"], row["file_mime"], payload
+
+
+def delete_story(owner_id, story_id):
+    with get_conn() as conn:
+        result = conn.execute(
+            "DELETE FROM stories WHERE id = ? AND owner_id = ?",
+            (story_id, owner_id),
+        )
+    return result.rowcount > 0
+
+
 # ---------------------------------------------------------------- deletion
 def delete_message(user_id, message_id):
     """Delete one of the user's messages and its reactions or attachment."""
@@ -404,7 +596,7 @@ def open_conversation(user_id, peer_id):
         )
         _sweep(conn)
         rows = conn.execute(
-            "SELECT m.id, m.sender_id, m.receiver_id, m.kind, m.body, m.created_at, m.status, m.viewed_at, "
+            "SELECT m.id, m.sender_id, m.receiver_id, m.kind, m.body, m.created_at, m.edited_at, m.status, m.viewed_at, "
             "m.file_name, m.file_mime, m.file_size, m.reply_to_id, "
             "r.sender_id AS reply_sender_id, r.receiver_id AS reply_receiver_id, "
             "r.kind AS reply_kind, r.body AS reply_body, r.file_name AS reply_file_name "
@@ -417,6 +609,9 @@ def open_conversation(user_id, peer_id):
             {"me": user_id, "peer": peer_id},
         ).fetchall()
     result = []
+    edit_cutoff = (
+        datetime.now(timezone.utc) - MESSAGE_EDIT_WINDOW
+    ).isoformat()
     for r in rows:
         m = dict(r)
         # Decrypt text bodies (sticker IDs are plain strings — decrypt_text handles that gracefully)
@@ -425,6 +620,11 @@ def open_conversation(user_id, peer_id):
         elif m["kind"] == "file":
             # PostgreSQL returns the empty BYTEA body as bytes; it is not shown to clients.
             m["body"] = ""
+        m["can_edit"] = (
+            m["sender_id"] == user_id
+            and m["kind"] == "text"
+            and m["created_at"] >= edit_cutoff
+        )
         if m["reply_to_id"]:
             if m["reply_kind"] == "text":
                 m["reply_preview"] = crypto.decrypt_text(
