@@ -208,7 +208,7 @@
     <div class="contact-info-settings">
       <button class="contact-info-row" id="contact-info-customize" type="button">
         <span class="contact-info-row-icon customize-icon">◐</span>
-        <span><strong>Customize</strong><small>Theme and appearance</small></span>
+        <span><strong>Customize</strong><small>Free themes for this chat</small></span>
         <span class="contact-info-chevron">›</span>
       </button>
       <div class="contact-info-row">
@@ -230,6 +230,24 @@
       <div class="contact-shared-grid" id="contact-shared-grid" aria-live="polite"></div>
     </section>
   </section>
+  <div class="modal-backdrop chat-theme-backdrop hidden" id="chat-theme-modal">
+    <section class="chat-theme-dialog" role="dialog" aria-modal="true" aria-labelledby="chat-theme-title">
+      <header class="modal-header">
+        <div><span class="eyebrow">FREE CHAT THEMES</span><h2 id="chat-theme-title">Choose a wallpaper</h2></div>
+        <button class="icon-button" id="close-chat-theme" type="button" aria-label="Close themes">×</button>
+      </header>
+      <p class="chat-theme-description">Pick a look for this conversation. Only you will see this theme.</p>
+      <div class="chat-theme-categories" role="group" aria-label="Theme categories">
+        <button class="active" type="button" data-chat-theme-category="all" aria-pressed="true">All</button>
+        <button type="button" data-chat-theme-category="love" aria-pressed="false">Love</button>
+        <button type="button" data-chat-theme-category="nature" aria-pressed="false">Nature</button>
+        <button type="button" data-chat-theme-category="abstract" aria-pressed="false">Abstract</button>
+        <button type="button" data-chat-theme-category="minimal" aria-pressed="false">Minimal</button>
+      </div>
+      <div class="chat-theme-grid" id="chat-theme-grid" aria-live="polite"></div>
+      <p class="chat-theme-note">Free built-in wallpapers. No extra downloads or data charges.</p>
+    </section>
+  </div>
   <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="Mobile navigation">
     <button class="mobile-tab active" type="button" data-mobile-tab="chats" aria-current="page"><span class="mobile-tab-icon">▣</span><span>Chats</span></button>
     <button class="mobile-tab" type="button" data-mobile-tab="updates"><span class="mobile-tab-icon">◉</span><span>Updates</span></button>
@@ -261,7 +279,23 @@
           <button class="icon-button" id="close-story-viewer" aria-label="Close story">×</button>
         </div>
       </header>
-      <div class="story-viewer-stage" id="story-viewer-stage"></div>
+      <div class="story-viewer-stage" id="story-viewer-stage">
+        <div class="story-reply-controls hidden" id="story-reply-controls">
+          <form class="story-reply-form" id="story-reply-form">
+            <input id="story-reply-input" type="text" maxlength="1000" placeholder="Reply to story" aria-label="Reply to story" autocomplete="off">
+            <div class="story-quick-reactions" aria-label="Quick reactions">
+              <button type="button" data-story-reaction="👍" aria-label="Reply with thumbs up">👍</button>
+              <button type="button" data-story-reaction="😂" aria-label="Reply with laughing face">😂</button>
+              <button type="button" data-story-reaction="🤦" aria-label="Reply with facepalm">🤦</button>
+            </div>
+            <button class="story-reply-send" type="submit" aria-label="Send story reply">➤</button>
+          </form>
+          <button class="story-like-button" id="story-like-button" type="button" aria-label="Like story" aria-pressed="false">
+            <span id="story-like-icon" aria-hidden="true">♡</span>
+            <small id="story-like-count"></small>
+          </button>
+        </div>
+      </div>
       <footer class="story-viewer-footer">
         <button class="button button-quiet" id="previous-story" type="button">Previous</button>
         <span id="story-viewer-count"></span>

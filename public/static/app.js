@@ -6,6 +6,8 @@
   const mobileProfileScreen = document.getElementById("mobile-profile-screen");
   const contactInfoScreen = document.getElementById("contact-info-screen");
   const contactSharedGrid = document.getElementById("contact-shared-grid");
+  const chatThemeModal = document.getElementById("chat-theme-modal");
+  const chatThemeGrid = document.getElementById("chat-theme-grid");
   const search = document.getElementById("contact-search");
   const searchWrap = document.querySelector(".search-wrap");
   const welcome = document.getElementById("welcome-screen");
@@ -24,6 +26,10 @@
   const storyFileInput = document.getElementById("story-file-input");
   const storyViewer = document.getElementById("story-viewer");
   const storyViewerStage = document.getElementById("story-viewer-stage");
+  const storyReplyControls = document.getElementById("story-reply-controls");
+  const storyReplyForm = document.getElementById("story-reply-form");
+  const storyReplyInput = document.getElementById("story-reply-input");
+  const storyLikeButton = document.getElementById("story-like-button");
   const editMessageModal = document.getElementById("edit-message-modal");
   const editMessageText = document.getElementById("edit-message-text");
   const dayFormatter = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
@@ -33,9 +39,14 @@
   let currentStoryGroup = [];
   let currentStoryIndex = 0;
   let storyUploadBusy = false;
+  let storyLikeBusy = false;
+  let storyReplyBusy = false;
   let activePeer = null;
   let currentMessages = [];
   let contactMediaTab = "media";
+  let currentChatTheme = "classic";
+  let chatThemeCategory = "all";
+  let savingChatTheme = false;
   let editingMessageId = null;
   let replyTo = null;
   let pendingFiles = [];
@@ -66,6 +77,17 @@
     "image/jpeg", "image/png", "image/webp", "image/gif",
     "video/mp4", "video/webm", "video/ogg", "video/quicktime",
   ]);
+  const chatThemes = [
+    { id: "classic", name: "Classic", category: "minimal", mark: "◌" },
+    { id: "love", name: "Love Notes", category: "love", mark: "♥" },
+    { id: "rose", name: "Rose Garden", category: "love", mark: "✿" },
+    { id: "forest", name: "Forest", category: "nature", mark: "❧" },
+    { id: "meadow", name: "Meadow", category: "nature", mark: "✿" },
+    { id: "ocean", name: "Ocean", category: "nature", mark: "〰" },
+    { id: "sunset", name: "Sunset", category: "abstract", mark: "◉" },
+    { id: "aurora", name: "Aurora", category: "abstract", mark: "✦" },
+    { id: "paper", name: "Paper", category: "minimal", mark: "▤" },
+  ];
 
   function initials(name) {
     return [...(name || "?").trim()][0]?.toUpperCase() || "?";
@@ -147,6 +169,82 @@
 
   function closeContactInfo() {
     contactInfoScreen.classList.add("hidden");
+  }
+
+  function renderChatThemeOptions() {
+    document.querySelectorAll("[data-chat-theme-category]").forEach((button) => {
+      const selected = button.dataset.chatThemeCategory === chatThemeCategory;
+      button.classList.toggle("active", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    });
+    const themes = chatThemes.filter((theme) =>
+      chatThemeCategory === "all" || theme.category === chatThemeCategory);
+    chatThemeGrid.innerHTML = themes.map((theme) => {
+      const selected = currentChatTheme === theme.id;
+      return `<button class="chat-theme-card${selected ? " selected" : ""}" type="button" data-chat-theme="${theme.id}" aria-pressed="${selected}" ${savingChatTheme ? "disabled" : ""}>
+        <span class="chat-theme-preview theme-preview-${theme.id}" aria-hidden="true"><span>${theme.mark}</span></span>
+        <span class="chat-theme-card-copy"><strong>${escapeHtml(theme.name)}</strong><small>Free</small></span>
+        <span class="chat-theme-check" aria-hidden="true">${selected ? "✓" : ""}</span>
+      </button>`;
+    }).join("");
+  }
+
+  function applyChatTheme(themeId) {
+    const theme = chatThemes.find((item) => item.id === themeId);
+    if (!theme) return;
+    for (const item of chatThemes) messageArea.classList.remove(`chat-theme-${item.id}`);
+    if (theme.id !== "classic") messageArea.classList.add(`chat-theme-${theme.id}`);
+    currentChatTheme = theme.id;
+    renderChatThemeOptions();
+  }
+
+  async function loadChatTheme(peerId) {
+    try {
+      const result = await api(`/api/conversations/${encodeURIComponent(peerId)}/theme`);
+      if (activePeer?.id === peerId) {
+        applyChatTheme(result.theme_id);
+      }
+    } catch (error) {
+      if (activePeer?.id === peerId) toast(error.message);
+    }
+  }
+
+  function openChatThemePicker() {
+    if (!activePeer) return;
+    chatThemeCategory = "all";
+    renderChatThemeOptions();
+    chatThemeModal.classList.remove("hidden");
+    document.getElementById("close-chat-theme").focus();
+  }
+
+  function closeChatThemePicker() {
+    chatThemeModal.classList.add("hidden");
+  }
+
+  async function selectChatTheme(themeId) {
+    if (!activePeer || savingChatTheme) return;
+    const theme = chatThemes.find((item) => item.id === themeId);
+    if (!theme) return;
+    const peerId = activePeer.id;
+    savingChatTheme = true;
+    renderChatThemeOptions();
+    try {
+      const result = await api(`/api/conversations/${encodeURIComponent(peerId)}/theme`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ theme_id: theme.id }),
+      });
+      if (activePeer?.id === peerId) {
+        applyChatTheme(result.theme_id);
+        closeChatThemePicker();
+        toast(`${theme.name} theme applied to this chat.`);
+      }
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      savingChatTheme = false;
+      renderChatThemeOptions();
+    }
   }
 
   async function shareProfile() {
@@ -415,7 +513,16 @@
     document.getElementById("previous-story").disabled = currentStoryIndex === 0;
     document.getElementById("next-story").disabled = currentStoryIndex === currentStoryGroup.length - 1;
     document.getElementById("delete-story").classList.toggle("hidden", story.owner_id !== config.userId);
-    storyViewerStage.replaceChildren();
+    storyReplyControls.classList.toggle("hidden", story.owner_id === config.userId);
+    storyReplyInput.value = "";
+    storyReplyForm.querySelectorAll("input, button").forEach((control) => {
+      control.disabled = storyReplyBusy;
+    });
+    storyReplyControls.querySelectorAll("[data-story-reaction]").forEach((button) => {
+      button.disabled = storyReplyBusy;
+    });
+    updateStoryLikeButton(story);
+    storyViewerStage.querySelectorAll("img, video").forEach((media) => media.remove());
     const media = document.createElement(story.file_mime.startsWith("video/") ? "video" : "img");
     media.src = `/api/stories/${encodeURIComponent(story.id)}/media`;
     if (media instanceof HTMLVideoElement) {
@@ -426,12 +533,88 @@
     } else {
       media.alt = `Status from ${name}`;
     }
-    storyViewerStage.appendChild(media);
+    storyViewerStage.insertBefore(media, storyReplyControls);
+  }
+
+  function updateStoryLikeButton(story) {
+    const liked = Boolean(story.liked_by_me);
+    storyLikeButton.classList.toggle("liked", liked);
+    storyLikeButton.setAttribute("aria-pressed", String(liked));
+    storyLikeButton.setAttribute("aria-label", liked ? "Unlike story" : "Like story");
+    storyLikeButton.disabled = storyLikeBusy;
+    document.getElementById("story-like-icon").textContent = liked ? "♥" : "♡";
+    document.getElementById("story-like-count").textContent =
+      story.likes_count ? String(story.likes_count) : "";
+  }
+
+  async function sendStoryReply(event, reaction) {
+    if (event) event.preventDefault();
+    const story = currentStoryGroup[currentStoryIndex];
+    if (!story || story.owner_id === config.userId || storyReplyBusy) return;
+    const text = (reaction || storyReplyInput.value).trim();
+    if (!text) return;
+    const message = {
+      peerId: story.owner_id,
+      clientMessageId: createClientMessageId(),
+    };
+    const payload = new FormData();
+    payload.append("text", text);
+    payload.append("client_message_id", message.clientMessageId);
+    storyReplyBusy = true;
+    storyReplyForm.querySelectorAll("input, button").forEach((control) => {
+      control.disabled = true;
+    });
+    storyReplyControls.querySelectorAll("[data-story-reaction]").forEach((button) => {
+      button.disabled = true;
+    });
+    try {
+      await sendTextWithRetry(
+        message, payload, `/api/stories/${encodeURIComponent(story.id)}/reply`,
+      );
+      if (!reaction) storyReplyInput.value = "";
+      toast("Story reply sent.");
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      storyReplyBusy = false;
+      storyReplyForm.querySelectorAll("input, button").forEach((control) => {
+        control.disabled = false;
+      });
+      storyReplyControls.querySelectorAll("[data-story-reaction]").forEach((button) => {
+        button.disabled = false;
+      });
+    }
+  }
+
+  async function toggleStoryLike() {
+    const story = currentStoryGroup[currentStoryIndex];
+    if (!story || story.owner_id === config.userId || storyLikeBusy) return;
+    const liked = !story.liked_by_me;
+    storyLikeBusy = true;
+    storyLikeButton.disabled = true;
+    try {
+      const result = await api(`/api/stories/${encodeURIComponent(story.id)}/like`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ liked }),
+      });
+      story.liked_by_me = result.liked;
+      story.likes_count = result.likes_count;
+      if (currentStoryGroup[currentStoryIndex]?.id === story.id) {
+        updateStoryLikeButton(story);
+      }
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      storyLikeBusy = false;
+      const currentStory = currentStoryGroup[currentStoryIndex];
+      if (currentStory) updateStoryLikeButton(currentStory);
+    }
   }
 
   function closeStoryViewer() {
     storyViewer.classList.add("hidden");
-    storyViewerStage.replaceChildren();
+    storyViewerStage.querySelectorAll("img, video").forEach((media) => media.remove());
     currentStoryGroup = [];
     currentStoryIndex = 0;
   }
@@ -826,6 +1009,7 @@
       }
     }
     activePeer = peer;
+    applyChatTheme("classic");
     typingUntil = 0;
     typingPeerId = null;
     lastTypingSentAt = 0;
@@ -851,7 +1035,7 @@
     for (const char of peer.username) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
     document.getElementById("peer-avatar").style.background = avatarColors[hash % avatarColors.length];
     document.getElementById("peer-avatar").style.color = avatarInk[hash % avatarInk.length];
-    await refreshConversation(true);
+    await Promise.all([refreshConversation(true), loadChatTheme(peer.id)]);
     input.focus();
   }
 
@@ -864,6 +1048,7 @@
         .then(loadContacts).catch((error) => toast(error.message));
     }
     activePeer = null;
+    applyChatTheme("classic");
     peerIsTyping = false;
     renderTypingIndicator();
     currentMessages = [];
@@ -1011,12 +1196,12 @@
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   }
 
-  async function sendTextWithRetry(message, payload) {
+  async function sendTextWithRetry(message, payload, endpoint) {
     const maxRetries = 7;
     for (let attempt = 0; ; attempt += 1) {
       try {
         return await api(
-          `/api/conversations/${encodeURIComponent(message.peerId)}/messages`,
+          endpoint || `/api/conversations/${encodeURIComponent(message.peerId)}/messages`,
           { method: "POST", body: payload, timeoutMs: 20000 },
         );
       } catch (error) {
@@ -1326,6 +1511,16 @@
     void uploadStory(storyFileInput.files[0]);
   });
   document.getElementById("close-story-viewer").addEventListener("click", closeStoryViewer);
+  storyReplyForm.addEventListener("submit", (event) => {
+    void sendStoryReply(event);
+  });
+  storyReplyControls.addEventListener("click", (event) => {
+    const reaction = event.target.closest("[data-story-reaction]");
+    if (reaction) void sendStoryReply(null, reaction.dataset.storyReaction);
+  });
+  storyLikeButton.addEventListener("click", () => {
+    void toggleStoryLike();
+  });
   storyViewer.addEventListener("click", (event) => {
     if (event.target === storyViewer) closeStoryViewer();
   });
@@ -1358,6 +1553,7 @@
     if (!editMessageModal.classList.contains("hidden")) closeEditMessage();
     else if (!storyViewer.classList.contains("hidden")) closeStoryViewer();
     else if (!storiesModal.classList.contains("hidden")) closeStories();
+    else if (!chatThemeModal.classList.contains("hidden")) closeChatThemePicker();
     else if (!contactInfoScreen.classList.contains("hidden")) closeContactInfo();
     else if (!mobileProfileScreen.classList.contains("hidden")) {
       closeMobileProfile();
@@ -1413,9 +1609,21 @@
     focusContactSearch();
   });
   document.getElementById("contact-info-customize").addEventListener("click", () => {
-    closeContactInfo();
-    modal.classList.remove("hidden");
-    document.getElementById("theme-toggle").focus();
+    openChatThemePicker();
+  });
+  document.getElementById("close-chat-theme").addEventListener("click", closeChatThemePicker);
+  chatThemeModal.addEventListener("click", (event) => {
+    if (event.target === chatThemeModal) closeChatThemePicker();
+  });
+  document.querySelectorAll("[data-chat-theme-category]").forEach((button) => {
+    button.addEventListener("click", () => {
+      chatThemeCategory = button.dataset.chatThemeCategory;
+      renderChatThemeOptions();
+    });
+  });
+  chatThemeGrid.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-chat-theme]");
+    if (button) void selectChatTheme(button.dataset.chatTheme);
   });
   document.getElementById("contact-info-more").addEventListener("click", () => {
     document.getElementById("chat-more").click();

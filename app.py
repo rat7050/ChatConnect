@@ -25,6 +25,9 @@ CSRF_HEADER = "X-CSRF-Token"
 STICKERS = [{"id": key, "emoji": value[0], "label": value[1]}
             for key, value in messaging.STICKERS.items()]
 QUICK_EMOJI = ["😀", "😂", "🥹", "😊", "😍", "😘", "🤔", "😭", "👍", "🙏", "🔥", "❤️"]
+CHAT_THEME_IDS = frozenset({
+    "classic", "love", "rose", "forest", "meadow", "ocean", "sunset", "aurora", "paper",
+})
 
 db.init_db()
 if os.environ.get("VERCEL"):
@@ -312,6 +315,31 @@ def contacts():
     return jsonify([{key: contact[key] for key in fields} for contact in results])
 
 
+@app.route("/api/conversations/<peer_id>/theme", methods=["GET", "PUT"])
+def conversation_theme(peer_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    if peer_id == user["id"]:
+        return _json_error("You cannot set a theme for a conversation with yourself.")
+    with db.get_conn() as conn:
+        peer_exists = conn.execute("SELECT 1 FROM users WHERE id = ?", (peer_id,)).fetchone()
+    if peer_exists is None:
+        return _json_error("That user does not exist.", 404)
+
+    if request.method == "GET":
+        return jsonify({"theme_id": db.get_conversation_theme(user["id"], peer_id)})
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _json_error("Choose a valid chat theme.")
+    theme_id = data.get("theme_id")
+    if not isinstance(theme_id, str) or theme_id not in CHAT_THEME_IDS:
+        return _json_error("Choose a valid chat theme.")
+    db.set_conversation_theme(user["id"], peer_id, theme_id)
+    return jsonify({"ok": True, "theme_id": theme_id})
+
+
 @app.post("/api/conversations/<peer_id>/open")
 def open_conversation(peer_id):
     user = _current_user()
@@ -477,6 +505,40 @@ def get_stories():
     if user is None:
         return _json_error("Please log in again.", 401)
     return jsonify(messaging.list_stories(user["id"]))
+
+
+@app.put("/api/stories/<story_id>/like")
+def set_story_like(story_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) != {"liked"} or not isinstance(data["liked"], bool):
+        return _json_error("Invalid story like.")
+    result, error = messaging.set_story_like(user["id"], story_id, data["liked"])
+    if result is None:
+        return _json_error(error, 404 if "no longer available" in error else 400)
+    return jsonify(result)
+
+
+@app.post("/api/stories/<story_id>/reply")
+def reply_to_story(story_id):
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    data = request.get_json(silent=True)
+    if data is None:
+        data = request.form
+    if not hasattr(data, "get"):
+        return _json_error("Invalid story reply.")
+    text = data.get("text", "")
+    client_message_id = data.get("client_message_id") or None
+    ok, error = messaging.reply_to_story(
+        user["id"], story_id, text, client_message_id=client_message_id,
+    )
+    if not ok:
+        return _json_error(error, 404 if "no longer available" in error else 400)
+    return jsonify({"sent": 1, "errors": []})
 
 
 @app.post("/api/stories/uploads")

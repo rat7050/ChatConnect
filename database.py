@@ -28,7 +28,7 @@ DB_PATH = os.environ.get("CHATCONNECT_DB", "chatconnect.db")
 DATABASE_URL = os.environ.get("DATABASE_URL")
 SESSION_HOURS = 12
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
-DB_SCHEMA_VERSION = 7
+DB_SCHEMA_VERSION = 9
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -89,6 +89,12 @@ CREATE TABLE IF NOT EXISTS stories (
     expires_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_stories_expiry ON stories(expires_at);
+CREATE TABLE IF NOT EXISTS story_likes (
+    story_id   TEXT NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (story_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS story_uploads (
     id          TEXT PRIMARY KEY,
     owner_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -114,6 +120,13 @@ CREATE TABLE IF NOT EXISTS conversations (
 );
 CREATE INDEX IF NOT EXISTS idx_conversations_activity
     ON conversations(user_id, last_activity DESC);
+CREATE TABLE IF NOT EXISTS conversation_themes (
+    user_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    peer_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    theme_id TEXT NOT NULL DEFAULT 'classic',
+    PRIMARY KEY (user_id, peer_id),
+    CHECK (user_id != peer_id)
+);
 CREATE TABLE IF NOT EXISTS reactions (
     message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     user_id    TEXT NOT NULL,
@@ -421,6 +434,24 @@ def get_user(user_id):
 def get_profile(user_id):
     """Return profile fields: id, username, display_name, avatar_data, theme."""
     return get_user(user_id)
+
+
+def get_conversation_theme(user_id, peer_id):
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT theme_id FROM conversation_themes WHERE user_id = ? AND peer_id = ?",
+            (user_id, peer_id),
+        ).fetchone()
+    return row["theme_id"] if row else "classic"
+
+
+def set_conversation_theme(user_id, peer_id, theme_id):
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO conversation_themes (user_id, peer_id, theme_id) VALUES (?,?,?) "
+            "ON CONFLICT(user_id, peer_id) DO UPDATE SET theme_id = excluded.theme_id",
+            (user_id, peer_id, theme_id),
+        )
 
 
 def update_profile(user_id, display_name=None, avatar_data=None, remove_avatar=False):

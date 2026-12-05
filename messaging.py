@@ -500,31 +500,83 @@ def list_stories(user_id):
         )
         rows = conn.execute(
             "SELECT s.id, s.owner_id, s.file_name, s.file_mime, s.file_size, "
-            "s.created_at, s.expires_at, u.username, u.display_name "
+            "s.created_at, s.expires_at, u.username, u.display_name, "
+            "(SELECT COUNT(*) FROM story_likes l WHERE l.story_id = s.id) AS likes_count, "
+            "EXISTS (SELECT 1 FROM story_likes l WHERE l.story_id = s.id AND l.user_id = ?) "
+            "AS liked_by_me "
             "FROM stories s JOIN users u ON u.id = s.owner_id "
             "WHERE s.expires_at > ? AND (s.owner_id = ? OR EXISTS ("
             "SELECT 1 FROM conversations c WHERE c.user_id = ? AND c.peer_id = s.owner_id)) "
             "ORDER BY s.created_at DESC",
-            (now, user_id, user_id),
+            (user_id, now, user_id, user_id),
         ).fetchall()
-    return [dict(row) for row in rows]
+    stories = [dict(row) for row in rows]
+    for story in stories:
+        story["likes_count"] = int(story["likes_count"])
+        story["liked_by_me"] = bool(story["liked_by_me"])
+    return stories
+
+
+def _visible_story(conn, user_id, story_id, now):
+    return conn.execute(
+        "SELECT s.id, s.owner_id, s.file_name, s.file_mime, s.media_data "
+        "FROM stories s WHERE s.id = ? AND s.expires_at > ? AND "
+        "(s.owner_id = ? OR EXISTS (SELECT 1 FROM conversations c "
+        "WHERE c.user_id = ? AND c.peer_id = s.owner_id))",
+        (story_id, now, user_id, user_id),
+    ).fetchone()
 
 
 def get_story_media(user_id, story_id):
     now = now_iso()
     with get_conn() as conn:
         conn.execute("DELETE FROM stories WHERE expires_at <= ?", (now,))
-        row = conn.execute(
-            "SELECT s.owner_id, s.file_name, s.file_mime, s.media_data "
-            "FROM stories s WHERE s.id = ? AND s.expires_at > ? AND "
-            "(s.owner_id = ? OR EXISTS (SELECT 1 FROM conversations c "
-            "WHERE c.user_id = ? AND c.peer_id = s.owner_id))",
-            (story_id, now, user_id, user_id),
-        ).fetchone()
+        row = _visible_story(conn, user_id, story_id, now)
     if row is None:
         return None
     payload = crypto.decrypt_bytes(bytes(row["media_data"]), row["owner_id"], row["owner_id"])
     return row["file_name"], row["file_mime"], payload
+
+
+def set_story_like(user_id, story_id, liked):
+    now = now_iso()
+    with get_conn() as conn:
+        conn.execute("DELETE FROM stories WHERE expires_at <= ?", (now,))
+        story = _visible_story(conn, user_id, story_id, now)
+        if story is None:
+            return None, "This story is no longer available."
+        if story["owner_id"] == user_id:
+            return None, "You cannot like your own story."
+        if liked:
+            conn.execute(
+                "INSERT INTO story_likes (story_id, user_id, created_at) VALUES (?,?,?) "
+                "ON CONFLICT(story_id, user_id) DO NOTHING",
+                (story_id, user_id, now),
+            )
+        else:
+            conn.execute(
+                "DELETE FROM story_likes WHERE story_id = ? AND user_id = ?",
+                (story_id, user_id),
+            )
+        likes_count = conn.execute(
+            "SELECT COUNT(*) AS count FROM story_likes WHERE story_id = ?",
+            (story_id,),
+        ).fetchone()["count"]
+    return {"liked": bool(liked), "likes_count": int(likes_count)}, ""
+
+
+def reply_to_story(user_id, story_id, text, client_message_id=None):
+    now = now_iso()
+    with get_conn() as conn:
+        conn.execute("DELETE FROM stories WHERE expires_at <= ?", (now,))
+        story = _visible_story(conn, user_id, story_id, now)
+    if story is None:
+        return False, "This story is no longer available."
+    if story["owner_id"] == user_id:
+        return False, "You cannot reply to your own story."
+    return send_message(
+        user_id, story["owner_id"], text, client_message_id=client_message_id,
+    )
 
 
 def delete_story(owner_id, story_id):

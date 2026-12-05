@@ -1,5 +1,7 @@
+import importlib
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 
 import crypto
@@ -68,11 +70,94 @@ class StoryTests(unittest.TestCase):
                 ("2000-01-01T00:00:00+00:00", story["id"]),
             )
 
+        self.assertIsNone(messaging.set_story_like(self.contact_id, story["id"], True)[0])
+        self.assertFalse(messaging.reply_to_story(self.contact_id, story["id"], "Too late")[0])
         self.assertEqual(messaging.list_stories(self.contact_id), [])
         self.assertIsNone(messaging.get_story_media(self.owner_id, story["id"]))
         with db.get_conn() as conn:
             row = conn.execute("SELECT 1 FROM stories WHERE id = ?", (story["id"],)).fetchone()
         self.assertIsNone(row)
+
+    def test_story_likes_are_persisted_idempotently_and_only_for_visible_stories(self):
+        story = self._upload_story()
+
+        liked, error = messaging.set_story_like(self.contact_id, story["id"], True)
+        self.assertEqual(error, "")
+        self.assertEqual(liked, {"liked": True, "likes_count": 1})
+        self.assertEqual(
+            messaging.set_story_like(self.contact_id, story["id"], True),
+            ({"liked": True, "likes_count": 1}, ""),
+        )
+        contact_story = messaging.list_stories(self.contact_id)[0]
+        self.assertTrue(contact_story["liked_by_me"])
+        self.assertEqual(contact_story["likes_count"], 1)
+        self.assertFalse(messaging.list_stories(self.owner_id)[0]["liked_by_me"])
+
+        unliked, error = messaging.set_story_like(self.contact_id, story["id"], False)
+        self.assertEqual(error, "")
+        self.assertEqual(unliked, {"liked": False, "likes_count": 0})
+        self.assertIsNone(messaging.set_story_like(self.stranger_id, story["id"], True)[0])
+        self.assertIsNone(messaging.set_story_like(self.owner_id, story["id"], True)[0])
+
+    def test_story_reply_sends_one_private_message_for_retries(self):
+        story = self._upload_story()
+        client_message_id = str(uuid.uuid4())
+
+        self.assertEqual(
+            messaging.reply_to_story(
+                self.contact_id, story["id"], "Nice story", client_message_id,
+            ),
+            (True, ""),
+        )
+        self.assertEqual(
+            messaging.reply_to_story(
+                self.contact_id, story["id"], "Nice story", client_message_id,
+            ),
+            (True, ""),
+        )
+        messages = messaging.open_conversation(self.owner_id, self.contact_id)
+        replies = [
+            message for message in messages
+            if message["sender_id"] == self.contact_id and message["body"] == "Nice story"
+        ]
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(replies[0]["receiver_id"], self.owner_id)
+
+    def test_story_reply_is_rejected_for_own_or_unavailable_story(self):
+        story = self._upload_story()
+
+        self.assertFalse(messaging.reply_to_story(self.owner_id, story["id"], "My story")[0])
+        self.assertFalse(messaging.reply_to_story(self.stranger_id, story["id"], "Hello")[0])
+
+    def test_story_interaction_routes_render_and_accept_authenticated_actions(self):
+        story = self._upload_story()
+        app_module = importlib.import_module("app")
+        app_module.app.config["TESTING"] = True
+        token = db.create_session(self.contact_id)
+        client = app_module.app.test_client()
+        client.set_cookie("chatconnect_session", token)
+        csrf = app_module._csrf_for(token)
+
+        page = client.get("/")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b'id="story-reply-form"', page.data)
+        self.assertIn(b'id="story-like-button"', page.data)
+
+        liked = client.put(
+            f"/api/stories/{story['id']}/like",
+            json={"liked": True},
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(liked.status_code, 200)
+        self.assertEqual(liked.get_json(), {"liked": True, "likes_count": 1})
+
+        reply = client.post(
+            f"/api/stories/{story['id']}/reply",
+            data={"text": "Great moment", "client_message_id": str(uuid.uuid4())},
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(reply.status_code, 200)
+        self.assertEqual(reply.get_json(), {"sent": 1, "errors": []})
 
     def test_only_supported_images_and_videos_are_accepted(self):
         ok, error, upload_id = messaging.create_story_upload(
