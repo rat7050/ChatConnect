@@ -209,7 +209,10 @@
         <div class="profile-photo-row">
           <div class="avatar profile-avatar" id="profile-avatar">{{ (user.display_name or user.username)[:1]|upper }}</div>
           <div><strong>Make it yours</strong><p>Choose a photo people will recognize.</p></div>
-          <label class="photo-pick">Change photo<input type="file" name="avatar" id="avatar-input" accept="image/jpeg,image/png,image/webp" hidden></label>
+          <div class="profile-photo-actions">
+            <label class="photo-pick">Change photo<input type="file" name="avatar" id="avatar-input" accept="image/jpeg,image/png,image/webp" hidden></label>
+            <button type="button" class="button button-quiet remove-photo-button{% if not user.avatar_data %} hidden{% endif %}" id="remove-avatar-button">Remove photo</button>
+          </div>
         </div>
         <label class="profile-label">Display name<input name="name" maxlength="60" value="{{ user.display_name or '' }}" required></label>
         <label class="profile-label">Username<div class="username-field">@{{ user.username }}<span>Can't be changed</span></div></label>

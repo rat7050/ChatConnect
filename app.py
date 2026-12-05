@@ -639,16 +639,25 @@ def update_profile():
             return _json_error("Name is required.")
         if len(name) > 60:
             return _json_error("Name must be 60 characters or fewer.")
+    remove_avatar = request.form.get("remove_avatar")
+    if remove_avatar not in (None, "true"):
+        return _json_error("Invalid profile photo action.")
+    remove_avatar = remove_avatar == "true"
     avatar = request.files.get("avatar")
     avatar_data = None
     if avatar and avatar.filename:
+        if remove_avatar:
+            return _json_error("Choose a photo or remove the current photo, not both.")
         if avatar.mimetype not in ("image/jpeg", "image/png", "image/webp"):
             return _json_error("Choose a JPG, PNG, or WebP image.")
         avatar_data = avatar.read(5 * 1024 * 1024 + 1)
         if len(avatar_data) > 5 * 1024 * 1024:
             return _json_error("Profile photos must be 5 MB or smaller.")
-    if name is not None or avatar_data is not None:
-        db.update_profile(user["id"], display_name=name, avatar_data=avatar_data)
+    if name is not None or avatar_data is not None or remove_avatar:
+        db.update_profile(
+            user["id"], display_name=name, avatar_data=avatar_data,
+            remove_avatar=remove_avatar,
+        )
     theme = request.form.get("theme")
     if theme:
         if theme not in ("light", "dark"):

@@ -134,7 +134,34 @@
         if (avatar) avatar.replaceChildren(image.cloneNode());
       });
     };
-    image.src = `/api/avatar/${encodeURIComponent(config.userId)}`;
+    image.src = `/api/avatar/${encodeURIComponent(config.userId)}?v=${Date.now()}`;
+  }
+
+  function showAvatarFallback() {
+    const letter = initials(config.displayName);
+    ["rail-avatar", "profile-avatar", "mobile-tab-avatar"].forEach((id) => {
+      const avatar = document.getElementById(id);
+      if (avatar) avatar.textContent = letter;
+    });
+  }
+
+  async function removeProfileAvatar() {
+    const button = document.getElementById("remove-avatar-button");
+    button.disabled = true;
+    try {
+      const data = new FormData();
+      data.set("remove_avatar", "true");
+      await api("/api/profile", { method: "POST", body: data });
+      config.hasAvatar = false;
+      document.getElementById("avatar-input").value = "";
+      showAvatarFallback();
+      button.classList.add("hidden");
+      toast("Profile photo removed.");
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      button.disabled = false;
+    }
   }
 
   function readableDate(value) {
@@ -966,6 +993,7 @@
       if (railAvatar) railAvatar.textContent = letter;
       if (profileAvatar) profileAvatar.textContent = letter;
       if (mobileTabAvatar) mobileTabAvatar.textContent = letter;
+      document.getElementById("remove-avatar-button").classList.toggle("hidden", !config.hasAvatar);
       loadProfileAvatar();
       modal.classList.add("hidden");
       toast("Profile saved.");
@@ -1211,6 +1239,7 @@
     if (event.target === modal) modal.classList.add("hidden");
   });
   document.getElementById("profile-form").addEventListener("submit", saveProfile);
+  document.getElementById("remove-avatar-button").addEventListener("click", removeProfileAvatar);
   document.getElementById("edit-message-form").addEventListener("submit", saveMessageEdit);
   document.querySelectorAll("[data-close-edit-message]").forEach((button) => {
     button.addEventListener("click", closeEditMessage);

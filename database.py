@@ -423,13 +423,15 @@ def get_profile(user_id):
     return get_user(user_id)
 
 
-def update_profile(user_id, display_name=None, avatar_data=None):
+def update_profile(user_id, display_name=None, avatar_data=None, remove_avatar=False):
     """Update editable profile fields. Pass None to leave a field unchanged."""
     fields, values = [], []
     if display_name is not None:
         display_name = display_name.strip()[:60]
         fields.append("display_name = ?"); values.append(display_name or None)
-    if avatar_data is not None:
+    if remove_avatar:
+        fields.append("avatar_data = NULL")
+    elif avatar_data is not None:
         fields.append("avatar_data = ?"); values.append(avatar_data)
     if not fields:
         return

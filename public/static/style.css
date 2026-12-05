@@ -298,6 +298,9 @@ button { color: inherit; }
 .call-end { background: #c83d42; color: white; }
 .call-end:hover { background: #a92c32; }
 .profile-photo-row { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+.profile-photo-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin-left: auto; }
+.profile-photo-actions .photo-pick { margin-left: 0; }
+.profile-photo-actions .button { padding: 7px 10px; font-size: 9px; }
 .profile-avatar { width: 52px; height: 52px; font-size: 18px; }
 .profile-photo-row strong, .theme-switch-row strong { display: block; color: #35473d; font-size: 11px; }
 .profile-photo-row p { margin: 4px 0 0; color: #909c95; font-size: 9px; }
