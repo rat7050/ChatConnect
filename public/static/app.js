@@ -67,6 +67,11 @@
   let lastPresenceHeartbeatError = "";
   let peerStatusPolling = false;
   let lastPeerStatusError = "";
+  let firebaseAuthPromise = null;
+  let firebaseConnectionRef = null;
+  let firebaseConnected = false;
+  let conversationEventRef = null;
+  let conversationEventCallback = null;
 
   const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -302,6 +307,66 @@
       throw error;
     }
     return result;
+  }
+
+  async function getFirebaseDatabase() {
+    if (!config.firebaseConfig || !window.firebase) return null;
+    if (!firebaseAuthPromise) {
+      firebaseAuthPromise = (async () => {
+        const app = firebase.apps.length
+          ? firebase.app()
+          : firebase.initializeApp(config.firebaseConfig);
+        const auth = app.auth();
+        await auth.setPersistence(firebase.auth.Auth.Persistence.SESSION);
+        const { token } = await api("/api/firebase-token");
+        await auth.signInWithCustomToken(token);
+        const database = app.database();
+        if (!firebaseConnectionRef) {
+          firebaseConnectionRef = database.ref(".info/connected");
+          firebaseConnectionRef.on("value", (snapshot) => {
+            firebaseConnected = snapshot.val() === true;
+          }, (error) => {
+            firebaseConnected = false;
+            console.error("Firebase connection status failed.", error);
+          });
+        }
+        return database;
+      })();
+    }
+    return firebaseAuthPromise;
+  }
+
+  function stopConversationListener() {
+    if (conversationEventRef && conversationEventCallback) {
+      conversationEventRef.off("value", conversationEventCallback);
+    }
+    conversationEventRef = null;
+    conversationEventCallback = null;
+  }
+
+  async function watchConversation(peerId) {
+    stopConversationListener();
+    try {
+      const database = await getFirebaseDatabase();
+      if (!database || activePeer?.id !== peerId) return;
+      const ref = database.ref(`events/${config.userId}/${peerId}/version`);
+      const onChange = () => {
+        if (activePeer?.id === peerId) void refreshConversation();
+      };
+      const onError = (error) => {
+        stopConversationListener();
+        console.error("Firebase conversation listener failed.", error);
+        toast("Realtime updates disconnected. Using backup refresh.");
+      };
+      conversationEventRef = ref;
+      conversationEventCallback = onChange;
+      ref.on("value", onChange, onError);
+    } catch (error) {
+      firebaseAuthPromise = null;
+      stopConversationListener();
+      console.error("Firebase realtime setup failed.", error);
+      toast("Realtime updates are unavailable. Using backup refresh.");
+    }
   }
 
   function toast(message) {
@@ -1036,11 +1101,13 @@
     document.getElementById("peer-avatar").style.background = avatarColors[hash % avatarColors.length];
     document.getElementById("peer-avatar").style.color = avatarInk[hash % avatarInk.length];
     await Promise.all([refreshConversation(true), loadChatTheme(peer.id)]);
+    void watchConversation(peer.id);
     input.focus();
   }
 
   function closeChat() {
     closeContactInfo();
+    stopConversationListener();
     if (activePeer) {
       const peerId = activePeer.id;
       stopTyping(peerId);
@@ -1665,8 +1732,10 @@
     void sendPresenceHeartbeat();
   }, 10000);
   window.setInterval(() => {
-    if (activePeer) void refreshConversation();
-  }, 500);
+    if (activePeer && (!firebaseConnected || !conversationEventRef)) {
+      void refreshConversation();
+    }
+  }, 1500);
   window.setInterval(() => {
     void loadContacts();
   }, 1500);

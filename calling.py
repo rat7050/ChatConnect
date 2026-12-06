@@ -12,6 +12,7 @@ from collections import deque
 import av
 import numpy as np
 
+import firebase_store
 from database import get_conn
 
 RING_TIMEOUT = 45        # seconds before an unanswered call is marked 'missed'
@@ -213,6 +214,60 @@ def _expire_stale(conn):
         RELAY.clear_call(row["id"])
 
 
+def _firebase_expire_call(call_id, call):
+    now = time.time()
+    if call["status"] == "ringing" and call["created_ts"] < now - RING_TIMEOUT:
+        call = firebase_store.transaction(
+            "calls/" + call_id,
+            lambda current: (
+                {**current, "status": "missed", "ended_ts": now}
+                if current and current.get("status") == "ringing"
+                and current.get("created_ts", now) < now - RING_TIMEOUT
+                else current
+            ),
+        )
+    elif call["status"] == "active" and (
+        call.get("caller_seen") is None
+        or call.get("callee_seen") is None
+        or call["caller_seen"] < now - HEARTBEAT_TIMEOUT
+        or call["callee_seen"] < now - HEARTBEAT_TIMEOUT
+    ):
+        call = firebase_store.transaction(
+            "calls/" + call_id,
+            lambda current: (
+                {**current, "status": "ended", "ended_ts": now}
+                if current and current.get("status") == "active"
+                and (
+                    current.get("caller_seen") is None
+                    or current.get("callee_seen") is None
+                    or current["caller_seen"] < now - HEARTBEAT_TIMEOUT
+                    or current["callee_seen"] < now - HEARTBEAT_TIMEOUT
+                )
+                else current
+            ),
+        )
+    if call and call.get("status") not in ("ringing", "active"):
+        for participant_id in (call.get("caller_id"), call.get("callee_id")):
+            firebase_store.transaction(
+                "active_calls/" + participant_id,
+                lambda current: None if current == call_id else current,
+            )
+        RELAY.clear_call(call_id)
+    return call
+
+
+def _firebase_active_call(user_id):
+    call_id = firebase_store.get("active_calls/" + user_id)
+    if not call_id:
+        return None
+    call = firebase_store.get("calls/" + call_id)
+    if call is None:
+        firebase_store.delete("active_calls/" + user_id)
+        return None
+    call = _firebase_expire_call(call_id, call)
+    return call if call and call.get("status") in ("ringing", "active") else None
+
+
 def _decode_call(row):
     if row is None:
         return None
@@ -232,6 +287,48 @@ def start_call(caller_id, callee_id, kind, offer):
     if kind not in ("audio", "video") or caller_id == callee_id or not isinstance(offer, dict):
         return False, "Invalid call.", None
     call_id = str(uuid.uuid4())
+    if firebase_store.enabled():
+        if firebase_store.get("users/" + callee_id) is None:
+            return False, "That user does not exist.", None
+        if _firebase_active_call(caller_id) or _firebase_active_call(callee_id):
+            return False, "One of you is already in a call.", None
+        caller_lock = firebase_store.transaction(
+            "active_calls/" + caller_id,
+            lambda current: call_id if current is None else current,
+        )
+        if caller_lock != call_id:
+            return False, "One of you is already in a call.", None
+        callee_lock = firebase_store.transaction(
+            "active_calls/" + callee_id,
+            lambda current: call_id if current is None else current,
+        )
+        if callee_lock != call_id:
+            firebase_store.transaction(
+                "active_calls/" + caller_id,
+                lambda current: None if current == call_id else current,
+            )
+            return False, "One of you is already in a call.", None
+        now = time.time()
+        firebase_store.set_value(
+            "calls/" + call_id,
+            {
+                "id": call_id,
+                "caller_id": caller_id,
+                "callee_id": callee_id,
+                "kind": kind,
+                "status": "ringing",
+                "offer": offer,
+                "answer": None,
+                "caller_candidates": [],
+                "callee_candidates": [],
+                "created_ts": now,
+                "answered_ts": None,
+                "ended_ts": None,
+                "caller_seen": now,
+                "callee_seen": now,
+            },
+        )
+        return True, "", call_id
     with get_conn() as conn:
         _expire_stale(conn)
         if conn.execute("SELECT 1 FROM users WHERE id = ?", (callee_id,)).fetchone() is None:
@@ -254,6 +351,8 @@ def start_call(caller_id, callee_id, kind, offer):
 
 def get_active_call(user_id):
     """The ringing/active call this user is part of, or None."""
+    if firebase_store.enabled():
+        return _firebase_active_call(user_id)
     with get_conn() as conn:
         _expire_stale(conn)
         row = conn.execute(
@@ -266,6 +365,11 @@ def get_active_call(user_id):
 
 def get_call(call_id, user_id):
     """One call, only if this user is part of it."""
+    if firebase_store.enabled():
+        call = firebase_store.get("calls/" + call_id)
+        if call is None or user_id not in (call.get("caller_id"), call.get("callee_id")):
+            return None
+        return _firebase_expire_call(call_id, call)
     with get_conn() as conn:
         _expire_stale(conn)
         row = conn.execute(
@@ -276,6 +380,29 @@ def get_call(call_id, user_id):
 
 def accept_call(call_id, user_id, answer):
     now = time.time()
+    if firebase_store.enabled():
+        def accept(current):
+            if (
+                current is None
+                or current.get("callee_id") != user_id
+                or current.get("status") != "ringing"
+            ):
+                return current
+            return {
+                **current,
+                "status": "active",
+                "answer": answer,
+                "answered_ts": now,
+                "caller_seen": now,
+                "callee_seen": now,
+            }
+
+        updated = firebase_store.transaction("calls/" + call_id, accept)
+        return bool(
+            updated and updated.get("callee_id") == user_id
+            and updated.get("status") == "active"
+            and updated.get("answered_ts") == now
+        )
     with get_conn() as conn:
         cur = conn.execute(
             "UPDATE calls SET status = 'active', answer = ?, answered_ts = ?, caller_seen = ?, callee_seen = ? "
@@ -286,6 +413,34 @@ def accept_call(call_id, user_id, answer):
 
 
 def add_candidate(call_id, user_id, candidate):
+    if firebase_store.enabled():
+        def append_candidate(current):
+            if (
+                current is None
+                or user_id not in (current.get("caller_id"), current.get("callee_id"))
+                or current.get("status") not in ("ringing", "active")
+            ):
+                return current
+            field = (
+                "caller_candidates"
+                if current.get("caller_id") == user_id
+                else "callee_candidates"
+            )
+            candidates = list(current.get(field) or [])
+            if candidate in candidates or len(candidates) >= 128:
+                return current
+            candidates.append(candidate)
+            return {**current, field: candidates}
+
+        updated = firebase_store.transaction("calls/" + call_id, append_candidate)
+        if (
+            updated is None
+            or user_id not in (updated.get("caller_id"), updated.get("callee_id"))
+            or updated.get("status") not in ("ringing", "active")
+        ):
+            return False
+        field = "caller_candidates" if updated["caller_id"] == user_id else "callee_candidates"
+        return candidate in (updated.get(field) or []) and len(updated.get(field) or []) <= 128
     with get_conn() as conn:
         row = conn.execute(
             "SELECT caller_id, callee_id, status, caller_candidates, callee_candidates "
@@ -309,6 +464,24 @@ def add_candidate(call_id, user_id, candidate):
 
 
 def reject_call(call_id, user_id):
+    if firebase_store.enabled():
+        now = time.time()
+        updated = firebase_store.transaction(
+            "calls/" + call_id,
+            lambda current: (
+                {**current, "status": "rejected", "ended_ts": now}
+                if current and current.get("callee_id") == user_id
+                and current.get("status") == "ringing"
+                else current
+            ),
+        )
+        if not (
+            updated and updated.get("status") == "rejected"
+            and updated.get("ended_ts") == now
+        ):
+            return False
+        _firebase_expire_call(call_id, updated)
+        return True
     with get_conn() as conn:
         cur = conn.execute(
             "UPDATE calls SET status = 'rejected', ended_ts = ? WHERE id = ? AND callee_id = ? AND status = 'ringing'",
@@ -318,6 +491,25 @@ def reject_call(call_id, user_id):
 
 
 def end_call(call_id, user_id):
+    if firebase_store.enabled():
+        now = time.time()
+        updated = firebase_store.transaction(
+            "calls/" + call_id,
+            lambda current: (
+                {**current, "status": "ended", "ended_ts": now}
+                if current and user_id in (current.get("caller_id"), current.get("callee_id"))
+                and current.get("status") in ("ringing", "active")
+                else current
+            ),
+        )
+        if not (
+            updated and updated.get("status") == "ended"
+            and updated.get("ended_ts") == now
+        ):
+            return False
+        _firebase_expire_call(call_id, updated)
+        RELAY.clear_call(call_id)
+        return True
     with get_conn() as conn:
         cur = conn.execute(
             "UPDATE calls SET status = 'ended', ended_ts = ? "
@@ -329,6 +521,11 @@ def end_call(call_id, user_id):
 
 
 def end_all_calls(user_id):
+    if firebase_store.enabled():
+        call = get_active_call(user_id)
+        if call:
+            end_call(call["id"], user_id)
+        return
     call = get_active_call(user_id)
     if call:
         end_call(call["id"], user_id)
@@ -337,6 +534,19 @@ def end_all_calls(user_id):
 def heartbeat(call_id, user_id):
     """Each side says 'I am still here' every second; a silent side ends the call."""
     now = time.time()
+    if firebase_store.enabled():
+        def update_seen(current):
+            if (
+                current is None
+                or user_id not in (current.get("caller_id"), current.get("callee_id"))
+                or current.get("status") != "active"
+            ):
+                return current
+            field = "caller_seen" if current["caller_id"] == user_id else "callee_seen"
+            return {**current, field: now}
+
+        firebase_store.transaction("calls/" + call_id, update_seen)
+        return
     with get_conn() as conn:
         conn.execute("UPDATE calls SET caller_seen = ? WHERE id = ? AND caller_id = ?", (now, call_id, user_id))
         conn.execute("UPDATE calls SET callee_seen = ? WHERE id = ? AND callee_id = ?", (now, call_id, user_id))

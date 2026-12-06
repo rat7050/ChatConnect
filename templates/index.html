@@ -367,11 +367,17 @@
       hasAvatar: {{ (user.avatar_data is not none)|tojson }},
       rtcConfiguration: {{ rtc_configuration|tojson }},
       csrf: {{ csrf|tojson }},
+      firebaseConfig: {{ firebase_config|tojson }},
       stickers: {{ stickers|tojson }},
       quickEmoji: {{ quick_emoji|tojson }},
       maxFileBytes: {{ messaging_max_file_bytes|tojson }}
     };
   </script>
+  {% if firebase_config %}
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js" defer></script>
+  {% endif %}
   <script src="{{ url_for('static', filename='calls.js') }}" defer></script>
   <script src="{{ url_for('static', filename='app.js', v=app_asset_version) }}" defer></script>
 {% endif %}

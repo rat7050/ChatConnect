@@ -6,8 +6,8 @@ import os
 
 # Vercel deployments require persistent database and encryption-key settings.
 if os.environ.get("VERCEL"):
-    if not os.environ.get("DATABASE_URL"):
-        raise RuntimeError("Connect Neon and set DATABASE_URL before deploying to Vercel.")
+    if not os.environ.get("FIREBASE_DATABASE_URL"):
+        raise RuntimeError("Set FIREBASE_DATABASE_URL before deploying to Vercel.")
     if not os.environ.get("CHATCONNECT_ENCRYPTION_KEY"):
         raise RuntimeError("Set CHATCONNECT_ENCRYPTION_KEY before deploying to Vercel.")
 
@@ -15,6 +15,7 @@ from flask import Flask, jsonify, render_template, request, send_file
 
 import crypto
 import database as db
+import firebase_store
 import messaging
 import calling
 
@@ -114,6 +115,7 @@ def home():
         app_asset_version=os.environ.get("VERCEL_GIT_COMMIT_SHA") or str(os.path.getmtime(__file__)),
         rtc_configuration=calling.get_rtc_configuration() if user else None,
         csrf=_csrf_for(_session_token()) if user else "",
+        firebase_config=firebase_store.web_config() if user else None,
         stickers=STICKERS,
         quick_emoji=QUICK_EMOJI,
         messaging_max_file_bytes=messaging.MAX_FILE_BYTES,
@@ -133,6 +135,16 @@ def login():
         httponly=True, secure=request.is_secure, samesite="Lax", path="/",
     )
     return response
+
+
+@app.get("/api/firebase-token")
+def firebase_token():
+    user = _current_user()
+    if user is None:
+        return _json_error("Please log in again.", 401)
+    if not firebase_store.enabled():
+        return _json_error("Firebase realtime updates are not configured.", 503)
+    return jsonify({"token": firebase_store.create_custom_token(user["id"])})
 
 
 @app.post("/api/register")
@@ -322,9 +334,7 @@ def conversation_theme(peer_id):
         return _json_error("Please log in again.", 401)
     if peer_id == user["id"]:
         return _json_error("You cannot set a theme for a conversation with yourself.")
-    with db.get_conn() as conn:
-        peer_exists = conn.execute("SELECT 1 FROM users WHERE id = ?", (peer_id,)).fetchone()
-    if peer_exists is None:
+    if db.get_user(peer_id) is None:
         return _json_error("That user does not exist.", 404)
 
     if request.method == "GET":

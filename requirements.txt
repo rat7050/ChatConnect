@@ -4,3 +4,4 @@ emoji>=2.14,<3
 numpy
 av
 psycopg[binary]>=3.2,<4
+firebase-admin>=6.5,<8

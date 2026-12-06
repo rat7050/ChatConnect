@@ -18,7 +18,8 @@ from datetime import datetime, timedelta, timezone
 
 import crypto
 import emoji as emoji_lib
-from database import get_conn, now_iso
+import firebase_store
+from database import get_conn, get_user, now_iso
 
 ALLOWED_REACTIONS = frozenset(emoji_lib.EMOJI_DATA)
 REACTION_FAVORITES = ("😀", "😂", "😭", "😢", "🥹", "😊", "❤️", "👍", "👎", "🔥", "🥳", "🙏")
@@ -161,6 +162,28 @@ def _clean_filename(name):
     return name or "file"
 
 
+def _firebase_upload_chunks(upload_id, collection):
+    chunks = firebase_store.get(f"{collection}/{upload_id}", {})
+    if not isinstance(chunks, dict):
+        return None
+    expected = [str(index) for index in range(len(chunks))]
+    if sorted(chunks, key=int) != expected:
+        return None
+    return firebase_store.join_blob_chunks(chunks)
+
+
+def _firebase_visible_story(user_id, story_id, now):
+    story = firebase_store.get("stories/" + story_id)
+    if story is None or story.get("expires_at", "") <= now:
+        return None
+    conversations = firebase_store.get("conversations/" + user_id, {})
+    if story.get("owner_id") != user_id and not (
+        isinstance(conversations, dict) and story.get("owner_id") in conversations
+    ):
+        return None
+    return story
+
+
 def _remember_conversation(conn, user_id, peer_id, activity=None):
     timestamp = activity or now_iso()
     for owner_id, other_id in ((user_id, peer_id), (peer_id, user_id)):
@@ -182,6 +205,31 @@ def _insert(receiver_id, sender_id, **fields):
     """Insert one message after checking both users exist. Returns (ok, error)."""
     if sender_id == receiver_id:
         return False, "You cannot message yourself."
+    if firebase_store.enabled():
+        if get_user(receiver_id) is None:
+            return False, "That user does not exist."
+        reply_to_id = fields.get("reply_to_id")
+        if reply_to_id is not None:
+            original = firebase_store.get_message(reply_to_id)
+            if (
+                original is None
+                or firebase_store.pair_key(original.get("sender_id"), original.get("receiver_id"))
+                != firebase_store.pair_key(sender_id, receiver_id)
+            ):
+                return False, "The message you are replying to is no longer available."
+        row = {
+            "id": str(uuid.uuid4()),
+            "sender_id": sender_id,
+            "receiver_id": receiver_id,
+            "created_at": now_iso(),
+            "status": "sent",
+            "body": "",
+            "kind": "text",
+            "reply_to_id": None,
+            "client_message_id": None,
+        }
+        row.update(fields)
+        return firebase_store.insert_message(row)
     with get_conn() as conn:
         if conn.execute("SELECT 1 FROM users WHERE id = ?", (receiver_id,)).fetchone() is None:
             return False, "That user does not exist."
@@ -241,6 +289,36 @@ def edit_message(user_id, message_id, text):
     cutoff = (
         datetime.now(timezone.utc) - MESSAGE_EDIT_WINDOW
     ).isoformat()
+    if firebase_store.enabled():
+        message = firebase_store.get_message(message_id)
+        if message is None or message.get("sender_id") != user_id or message.get("kind") != "text":
+            return False, "You can only edit your own text messages."
+        if message["created_at"] < cutoff:
+            return False, "Messages can only be edited within 5 minutes."
+        edited_at = now_iso()
+        path = firebase_store.message_path(user_id, message["receiver_id"], message_id)
+
+        def update_record(current):
+            if (
+                current is None
+                or current.get("sender_id") != user_id
+                or current.get("kind") != "text"
+                or current.get("created_at", "") < cutoff
+            ):
+                return current
+            return {
+                **current,
+                "body": firebase_store.encode_blob(
+                    crypto.encrypt_text(cleaned, user_id, message["receiver_id"])
+                ),
+                "edited_at": edited_at,
+            }
+
+        updated = firebase_store.transaction(path, update_record)
+        if not updated or updated.get("edited_at") != edited_at:
+            return False, "Messages can only be edited within 5 minutes."
+        firebase_store.notify_conversation(user_id, message["receiver_id"])
+        return True, ""
     with get_conn() as conn:
         message = conn.execute(
             "SELECT receiver_id, created_at FROM messages "
@@ -298,6 +376,36 @@ def create_file_upload(sender_id, receiver_id, name, mime, size, reply_to_id=Non
         mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
     upload_id = str(uuid.uuid4())
     chunk_count = (size + UPLOAD_CHUNK_BYTES - 1) // UPLOAD_CHUNK_BYTES
+    if firebase_store.enabled():
+        if get_user(receiver_id) is None:
+            return False, "That user does not exist.", None
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds")
+        uploads = firebase_store.get("message_uploads", {})
+        active = 0
+        if isinstance(uploads, dict):
+            for existing_id, upload in uploads.items():
+                if upload.get("created_at", "") < cutoff:
+                    firebase_store.delete("message_uploads/" + existing_id)
+                    firebase_store.delete("message_upload_chunks/" + existing_id)
+                elif upload.get("sender_id") == sender_id:
+                    active += 1
+        if active >= 3:
+            return False, "Too many unfinished uploads. Try sending again shortly.", None
+        firebase_store.set_value(
+            "message_uploads/" + upload_id,
+            {
+                "id": upload_id,
+                "sender_id": sender_id,
+                "receiver_id": receiver_id,
+                "file_name": name,
+                "file_mime": mime,
+                "file_size": size,
+                "chunk_count": chunk_count,
+                "reply_to_id": reply_to_id,
+                "created_at": now_iso(),
+            },
+        )
+        return True, "", upload_id
     with get_conn() as conn:
         if conn.execute("SELECT 1 FROM users WHERE id = ?", (receiver_id,)).fetchone() is None:
             return False, "That user does not exist.", None
@@ -320,6 +428,22 @@ def create_file_upload(sender_id, receiver_id, name, mime, size, reply_to_id=Non
 def store_file_upload_chunk(user_id, upload_id, chunk_index, data):
     if not isinstance(data, bytes):
         return False, "Invalid file data."
+    if firebase_store.enabled():
+        upload = firebase_store.get("message_uploads/" + upload_id)
+        if upload is None or upload.get("sender_id") != user_id:
+            return False, "This upload is no longer available."
+        if not isinstance(chunk_index, int) or not 0 <= chunk_index < upload["chunk_count"]:
+            return False, "Invalid file chunk."
+        expected_size = min(
+            UPLOAD_CHUNK_BYTES, upload["file_size"] - chunk_index * UPLOAD_CHUNK_BYTES
+        )
+        if len(data) != expected_size:
+            return False, "The uploaded file chunk has an invalid size."
+        firebase_store.set_value(
+            f"message_upload_chunks/{upload_id}/{chunk_index}",
+            firebase_store.encode_blob(data),
+        )
+        return True, ""
     with get_conn() as conn:
         upload = conn.execute(
             "SELECT file_size, chunk_count FROM message_uploads WHERE id = ? AND sender_id = ?",
@@ -343,6 +467,27 @@ def store_file_upload_chunk(user_id, upload_id, chunk_index, data):
 
 
 def complete_file_upload(user_id, upload_id):
+    if firebase_store.enabled():
+        upload = firebase_store.get("message_uploads/" + upload_id)
+        if upload is None or upload.get("sender_id") != user_id:
+            return False, "This upload is no longer available."
+        chunks = firebase_store.get("message_upload_chunks/" + upload_id, {})
+        if not isinstance(chunks, dict) or len(chunks) != upload["chunk_count"] or any(
+            str(index) not in chunks for index in range(upload["chunk_count"])
+        ):
+            return False, "The file upload is incomplete. Please try again."
+        payload = firebase_store.join_blob_chunks(chunks)
+        if len(payload) != upload["file_size"]:
+            return False, "The uploaded file size did not match. Please try again."
+        ok, error = send_file(
+            user_id, upload["receiver_id"], upload["file_name"], upload["file_mime"],
+            payload, reply_to_id=upload.get("reply_to_id"),
+        )
+        if not ok:
+            return False, error
+        firebase_store.delete("message_uploads/" + upload_id)
+        firebase_store.delete("message_upload_chunks/" + upload_id)
+        return True, ""
     with get_conn() as conn:
         upload = conn.execute(
             "SELECT * FROM message_uploads WHERE id = ? AND sender_id = ?",
@@ -376,6 +521,12 @@ def complete_file_upload(user_id, upload_id):
 
 
 def cancel_file_upload(user_id, upload_id):
+    if firebase_store.enabled():
+        upload = firebase_store.get("message_uploads/" + upload_id)
+        if upload and upload.get("sender_id") == user_id:
+            firebase_store.delete("message_uploads/" + upload_id)
+            firebase_store.delete("message_upload_chunks/" + upload_id)
+        return
     with get_conn() as conn:
         conn.execute(
             "DELETE FROM message_uploads WHERE id = ? AND sender_id = ?", (upload_id, user_id)
@@ -391,6 +542,31 @@ def create_story_upload(owner_id, name, mime, size):
     upload_id = str(uuid.uuid4())
     chunk_count = (size + UPLOAD_CHUNK_BYTES - 1) // UPLOAD_CHUNK_BYTES
     cutoff = (datetime.now(timezone.utc) - STORY_UPLOAD_TIMEOUT).isoformat(timespec="seconds")
+    if firebase_store.enabled():
+        uploads = firebase_store.get("story_uploads", {})
+        active = 0
+        if isinstance(uploads, dict):
+            for existing_id, upload in uploads.items():
+                if upload.get("created_at", "") < cutoff:
+                    firebase_store.delete("story_uploads/" + existing_id)
+                    firebase_store.delete("story_upload_chunks/" + existing_id)
+                elif upload.get("owner_id") == owner_id:
+                    active += 1
+        if active >= 3:
+            return False, "Too many unfinished story uploads. Try again shortly.", None
+        firebase_store.set_value(
+            "story_uploads/" + upload_id,
+            {
+                "id": upload_id,
+                "owner_id": owner_id,
+                "file_name": name,
+                "file_mime": mime,
+                "file_size": size,
+                "chunk_count": chunk_count,
+                "created_at": now_iso(),
+            },
+        )
+        return True, "", upload_id
     with get_conn() as conn:
         conn.execute("DELETE FROM story_uploads WHERE created_at < ?", (cutoff,))
         active = conn.execute(
@@ -410,6 +586,22 @@ def create_story_upload(owner_id, name, mime, size):
 def store_story_upload_chunk(owner_id, upload_id, chunk_index, data):
     if not isinstance(data, bytes):
         return False, "Invalid story data."
+    if firebase_store.enabled():
+        upload = firebase_store.get("story_uploads/" + upload_id)
+        if upload is None or upload.get("owner_id") != owner_id:
+            return False, "This story upload is no longer available."
+        if not isinstance(chunk_index, int) or not 0 <= chunk_index < upload["chunk_count"]:
+            return False, "Invalid story chunk."
+        expected_size = min(
+            UPLOAD_CHUNK_BYTES, upload["file_size"] - chunk_index * UPLOAD_CHUNK_BYTES
+        )
+        if len(data) != expected_size:
+            return False, "The uploaded story chunk has an invalid size."
+        firebase_store.set_value(
+            f"story_upload_chunks/{upload_id}/{chunk_index}",
+            firebase_store.encode_blob(data),
+        )
+        return True, ""
     with get_conn() as conn:
         upload = conn.execute(
             "SELECT file_size, chunk_count FROM story_uploads WHERE id = ? AND owner_id = ?",
@@ -433,6 +625,40 @@ def store_story_upload_chunk(owner_id, upload_id, chunk_index, data):
 
 
 def complete_story_upload(owner_id, upload_id):
+    if firebase_store.enabled():
+        upload = firebase_store.get("story_uploads/" + upload_id)
+        if upload is None or upload.get("owner_id") != owner_id:
+            return False, "This story upload is no longer available."
+        chunks = firebase_store.get("story_upload_chunks/" + upload_id, {})
+        if not isinstance(chunks, dict) or len(chunks) != upload["chunk_count"] or any(
+            str(index) not in chunks for index in range(upload["chunk_count"])
+        ):
+            return False, "The story upload is incomplete. Please try again."
+        payload = firebase_store.join_blob_chunks(chunks)
+        if len(payload) != upload["file_size"]:
+            return False, "The uploaded story size did not match. Please try again."
+        created_at = datetime.now(timezone.utc)
+        story_id = str(uuid.uuid4())
+        encrypted = crypto.encrypt_bytes(payload, owner_id, owner_id)
+        media_chunks = firebase_store.split_blob(encrypted, firebase_store.DATA_CHUNK_BYTES)
+        firebase_store.set_value(
+            "stories/" + story_id,
+            {
+                "id": story_id,
+                "owner_id": owner_id,
+                "file_name": upload["file_name"],
+                "file_mime": upload["file_mime"],
+                "file_size": upload["file_size"],
+                "chunk_count": len(media_chunks),
+                "created_at": created_at.isoformat(timespec="seconds"),
+                "expires_at": (created_at + STORY_LIFETIME).isoformat(timespec="seconds"),
+            },
+        )
+        for index, chunk in enumerate(media_chunks):
+            firebase_store.set_value(f"story_media/{story_id}/{index}", chunk)
+        firebase_store.delete("story_uploads/" + upload_id)
+        firebase_store.delete("story_upload_chunks/" + upload_id)
+        return True, ""
     with get_conn() as conn:
         upload = conn.execute(
             "SELECT * FROM story_uploads WHERE id = ? AND owner_id = ?",
@@ -469,6 +695,12 @@ def complete_story_upload(owner_id, upload_id):
 
 
 def cancel_story_upload(owner_id, upload_id):
+    if firebase_store.enabled():
+        upload = firebase_store.get("story_uploads/" + upload_id)
+        if upload and upload.get("owner_id") == owner_id:
+            firebase_store.delete("story_uploads/" + upload_id)
+            firebase_store.delete("story_upload_chunks/" + upload_id)
+        return
     with get_conn() as conn:
         conn.execute(
             "DELETE FROM story_uploads WHERE id = ? AND owner_id = ?", (upload_id, owner_id)
@@ -480,6 +712,25 @@ def cleanup_stories():
     upload_cutoff = (
         datetime.now(timezone.utc) - STORY_UPLOAD_TIMEOUT
     ).isoformat(timespec="seconds")
+    if firebase_store.enabled():
+        stories = firebase_store.get("stories", {})
+        uploads = firebase_store.get("story_uploads", {})
+        expired_stories = 0
+        expired_uploads = 0
+        if isinstance(stories, dict):
+            for story_id, story in stories.items():
+                if story.get("expires_at", "") <= now:
+                    firebase_store.delete("stories/" + story_id)
+                    firebase_store.delete("story_media/" + story_id)
+                    firebase_store.delete("story_likes/" + story_id)
+                    expired_stories += 1
+        if isinstance(uploads, dict):
+            for upload_id, upload in uploads.items():
+                if upload.get("created_at", "") < upload_cutoff:
+                    firebase_store.delete("story_uploads/" + upload_id)
+                    firebase_store.delete("story_upload_chunks/" + upload_id)
+                    expired_uploads += 1
+        return {"stories": expired_stories, "uploads": expired_uploads}
     with get_conn() as conn:
         expired = conn.execute("DELETE FROM stories WHERE expires_at <= ?", (now,)).rowcount
         uploads = conn.execute(
@@ -493,6 +744,35 @@ def list_stories(user_id):
     upload_cutoff = (
         datetime.now(timezone.utc) - STORY_UPLOAD_TIMEOUT
     ).isoformat(timespec="seconds")
+    if firebase_store.enabled():
+        cleanup_stories()
+        conversations = firebase_store.get("conversations/" + user_id, {})
+        stories = firebase_store.get("stories", {})
+        if not isinstance(stories, dict):
+            return []
+        result = []
+        for story_id, story in stories.items():
+            owner_id = story.get("owner_id")
+            if story.get("expires_at", "") <= now or (
+                owner_id != user_id
+                and not (isinstance(conversations, dict) and owner_id in conversations)
+            ):
+                continue
+            owner = get_user(owner_id)
+            if owner is None:
+                continue
+            likes = firebase_store.get("story_likes/" + story_id, {})
+            likes = likes if isinstance(likes, dict) else {}
+            result.append({
+                key: story.get(key)
+                for key in ("id", "owner_id", "file_name", "file_mime", "file_size", "created_at", "expires_at")
+            } | {
+                "username": owner["username"],
+                "display_name": owner["display_name"],
+                "likes_count": len(likes),
+                "liked_by_me": user_id in likes,
+            })
+        return sorted(result, key=lambda story: story["created_at"], reverse=True)
     with get_conn() as conn:
         conn.execute("DELETE FROM stories WHERE expires_at <= ?", (now,))
         conn.execute(
@@ -529,6 +809,28 @@ def _visible_story(conn, user_id, story_id, now):
 
 def get_story_media(user_id, story_id):
     now = now_iso()
+    if firebase_store.enabled():
+        story = firebase_store.get("stories/" + story_id)
+        conversations = firebase_store.get("conversations/" + user_id, {})
+        if (
+            story is None
+            or story.get("expires_at", "") <= now
+            or (
+                story.get("owner_id") != user_id
+                and not (isinstance(conversations, dict) and story.get("owner_id") in conversations)
+            )
+        ):
+            if story and story.get("expires_at", "") <= now:
+                firebase_store.delete("stories/" + story_id)
+                firebase_store.delete("story_media/" + story_id)
+                firebase_store.delete("story_likes/" + story_id)
+            return None
+        media_chunks = firebase_store.get("story_media/" + story_id, {})
+        if not isinstance(media_chunks, dict) or len(media_chunks) != story.get("chunk_count"):
+            return None
+        encrypted = firebase_store.join_blob_chunks(media_chunks)
+        payload = crypto.decrypt_bytes(encrypted, story["owner_id"], story["owner_id"])
+        return story["file_name"], story["file_mime"], payload
     with get_conn() as conn:
         conn.execute("DELETE FROM stories WHERE expires_at <= ?", (now,))
         row = _visible_story(conn, user_id, story_id, now)
@@ -540,6 +842,19 @@ def get_story_media(user_id, story_id):
 
 def set_story_like(user_id, story_id, liked):
     now = now_iso()
+    if firebase_store.enabled():
+        story = _firebase_visible_story(user_id, story_id, now)
+        if story is None:
+            return None, "This story is no longer available."
+        if story["owner_id"] == user_id:
+            return None, "You cannot like your own story."
+        like_path = f"story_likes/{story_id}/{user_id}"
+        if liked:
+            firebase_store.set_value(like_path, now)
+        else:
+            firebase_store.delete(like_path)
+        likes = firebase_store.get("story_likes/" + story_id, {})
+        return {"liked": bool(liked), "likes_count": len(likes) if isinstance(likes, dict) else 0}, ""
     with get_conn() as conn:
         conn.execute("DELETE FROM stories WHERE expires_at <= ?", (now,))
         story = _visible_story(conn, user_id, story_id, now)
@@ -567,6 +882,15 @@ def set_story_like(user_id, story_id, liked):
 
 def reply_to_story(user_id, story_id, text, client_message_id=None):
     now = now_iso()
+    if firebase_store.enabled():
+        story = _firebase_visible_story(user_id, story_id, now)
+        if story is None:
+            return False, "This story is no longer available."
+        if story["owner_id"] == user_id:
+            return False, "You cannot reply to your own story."
+        return send_message(
+            user_id, story["owner_id"], text, client_message_id=client_message_id,
+        )
     with get_conn() as conn:
         conn.execute("DELETE FROM stories WHERE expires_at <= ?", (now,))
         story = _visible_story(conn, user_id, story_id, now)
@@ -580,6 +904,14 @@ def reply_to_story(user_id, story_id, text, client_message_id=None):
 
 
 def delete_story(owner_id, story_id):
+    if firebase_store.enabled():
+        story = firebase_store.get("stories/" + story_id)
+        if story is None or story.get("owner_id") != owner_id:
+            return False
+        firebase_store.delete("stories/" + story_id)
+        firebase_store.delete("story_media/" + story_id)
+        firebase_store.delete("story_likes/" + story_id)
+        return True
     with get_conn() as conn:
         result = conn.execute(
             "DELETE FROM stories WHERE id = ? AND owner_id = ?",
@@ -591,6 +923,13 @@ def delete_story(owner_id, story_id):
 # ---------------------------------------------------------------- deletion
 def delete_message(user_id, message_id):
     """Delete one of the user's messages and its reactions or attachment."""
+    if firebase_store.enabled():
+        message = firebase_store.get_message(message_id)
+        if message is None or message.get("sender_id") != user_id:
+            return False
+        message["id"] = message_id
+        firebase_store.delete_message_record(message)
+        return True
     with get_conn() as conn:
         cursor = conn.execute(
             "DELETE FROM messages WHERE id = ? AND sender_id = ?",
@@ -616,6 +955,32 @@ def _sweep(conn):
     conn.execute("DELETE FROM reactions WHERE message_id NOT IN (SELECT id FROM messages)")
 
 
+def _firebase_sweep_conversation(user_a, user_b):
+    now = time.time()
+    presence_a = firebase_store.get("presence/" + user_a)
+    presence_b = firebase_store.get("presence/" + user_b)
+    if presence_a and presence_a.get("last_seen", 0) < now - PRESENCE_TIMEOUT:
+        firebase_store.delete("presence/" + user_a)
+        presence_a = None
+    if presence_b and presence_b.get("last_seen", 0) < now - PRESENCE_TIMEOUT:
+        firebase_store.delete("presence/" + user_b)
+        presence_b = None
+    if (
+        presence_a and presence_a.get("peer_id") == user_b
+        or presence_b and presence_b.get("peer_id") == user_a
+    ):
+        return
+    for message in firebase_store.get_pair_messages(user_a, user_b):
+        if message.get("viewed_at") is None:
+            continue
+        message_id = message["id"]
+        firebase_store.set_value(
+            f"read_receipts/{message['sender_id']}/{message['receiver_id']}/{message_id}",
+            message["viewed_at"],
+        )
+        firebase_store.delete_message_record(message)
+
+
 def _delete_viewed_messages(conn, condition, parameters):
     where = f"viewed_at IS NOT NULL AND ({condition})"
     conn.execute(
@@ -632,6 +997,75 @@ def open_conversation(user_id, peer_id):
     Marks the user as present, marks incoming messages as viewed, runs the cleanup and returns
     all stored messages between the two users (files are NOT included here, see get_file).
     """
+    if firebase_store.enabled():
+        if get_user(peer_id) is None:
+            return []
+        timestamp = now_iso()
+        firebase_store.ensure_conversation(user_id, peer_id, timestamp)
+        firebase_store.set_value(
+            "presence/" + user_id,
+            {"peer_id": peer_id, "last_seen": time.time()},
+        )
+        rows = firebase_store.get_pair_messages(user_id, peer_id)
+        read_at = now_iso()
+        changed = False
+        for row in rows:
+            if (
+                row["receiver_id"] == user_id
+                and row["sender_id"] == peer_id
+                and row.get("viewed_at") is None
+            ):
+                firebase_store.update_message_record(
+                    user_id,
+                    peer_id,
+                    row["id"],
+                    {"viewed_at": read_at, "status": "delivered"},
+                )
+                changed = True
+        if changed:
+            firebase_store.notify_conversation(user_id, peer_id)
+        _firebase_sweep_conversation(user_id, peer_id)
+        rows = firebase_store.get_pair_messages(user_id, peer_id)
+        messages_by_id = {row["id"]: row for row in rows}
+        result = []
+        edit_cutoff = (
+            datetime.now(timezone.utc) - MESSAGE_EDIT_WINDOW
+        ).isoformat()
+        for message in rows:
+            if message["kind"] == "text":
+                message["body"] = crypto.decrypt_text(
+                    message["body"], message["sender_id"], message["receiver_id"]
+                )
+            elif message["kind"] == "file":
+                message["body"] = ""
+            message["can_edit"] = (
+                message["sender_id"] == user_id
+                and message["kind"] == "text"
+                and message["created_at"] >= edit_cutoff
+            )
+            reply = messages_by_id.get(message.get("reply_to_id"))
+            message["reply_sender_id"] = (
+                reply["sender_id"] if reply else None
+            )
+            message["reply_receiver_id"] = (
+                reply["receiver_id"] if reply else None
+            )
+            if message.get("reply_to_id"):
+                if reply is None:
+                    message["reply_preview"] = "Message is no longer available."
+                elif reply["kind"] == "text":
+                    message["reply_preview"] = crypto.decrypt_text(
+                        reply["body"], reply["sender_id"], reply["receiver_id"]
+                    )
+                elif reply["kind"] == "file":
+                    message["reply_preview"] = "📎 " + (reply.get("file_name") or "File")
+                elif reply["kind"] == "sticker":
+                    emoji, label = STICKERS.get(reply["body"], ("🎭", "Sticker"))
+                    message["reply_preview"] = f"{emoji} {label}"
+                else:
+                    message["reply_preview"] = "Message is no longer available."
+            result.append(message)
+        return result
     with get_conn() as conn:
         if conn.execute("SELECT 1 FROM users WHERE id = ?", (peer_id,)).fetchone() is None:
             return []
@@ -695,6 +1129,18 @@ def open_conversation(user_id, peer_id):
 
 def leave_chat(user_id, peer_id):
     """Delete viewed messages in this conversation when either user leaves."""
+    if firebase_store.enabled():
+        presence = firebase_store.get("presence/" + user_id)
+        if presence and presence.get("peer_id") == peer_id:
+            firebase_store.delete("presence/" + user_id)
+        status = firebase_store.get("user_status/" + user_id)
+        if status and status.get("typing_peer_id") == peer_id:
+            firebase_store.update_values({
+                f"user_status/{user_id}/typing_peer_id": None,
+                f"user_status/{user_id}/typing_seen": None,
+            })
+        _firebase_sweep_conversation(user_id, peer_id)
+        return
     with get_conn() as conn:
         conn.execute("DELETE FROM presence WHERE user_id = ? AND peer_id = ?", (user_id, peer_id))
         conn.execute(
@@ -712,6 +1158,18 @@ def leave_chat(user_id, peer_id):
 
 def leave_all_chats(user_id):
     """Remove this user's presence and delete their viewed messages from all chats."""
+    if firebase_store.enabled():
+        presence = firebase_store.get("presence/" + user_id)
+        firebase_store.delete("presence/" + user_id)
+        status = firebase_store.get("user_status/" + user_id)
+        if status:
+            firebase_store.update_values({
+                f"user_status/{user_id}/typing_peer_id": None,
+                f"user_status/{user_id}/typing_seen": None,
+            })
+        if presence and presence.get("peer_id"):
+            _firebase_sweep_conversation(user_id, presence["peer_id"])
+        return
     with get_conn() as conn:
         conn.execute("DELETE FROM presence WHERE user_id = ?", (user_id,))
         conn.execute(
@@ -728,6 +1186,14 @@ def leave_all_chats(user_id):
 
 def touch_presence(user_id):
     """Keeps the chat 'open' while the user is busy with a call."""
+    if firebase_store.enabled():
+        presence = firebase_store.get("presence/" + user_id)
+        if presence:
+            firebase_store.set_value(
+                "presence/" + user_id,
+                {"peer_id": presence["peer_id"], "last_seen": time.time()},
+            )
+        return
     with get_conn() as conn:
         conn.execute("UPDATE presence SET last_seen = ? WHERE user_id = ?", (time.time(), user_id))
 
@@ -735,6 +1201,32 @@ def touch_presence(user_id):
 def update_user_status(user_id, peer_id=None, typing=False):
     """Refresh online status and, when requested, typing status for an open conversation."""
     now = time.time()
+    if firebase_store.enabled():
+        previous = firebase_store.get("user_status/" + user_id)
+        online_since = (
+            previous.get("online_since")
+            if previous and previous.get("online_since")
+            and previous.get("last_seen", 0) >= now - PRESENCE_TIMEOUT
+            else now
+        )
+        if typing:
+            presence = firebase_store.get("presence/" + user_id)
+            if (
+                not presence
+                or presence.get("peer_id") != peer_id
+                or presence.get("last_seen", 0) < now - PRESENCE_TIMEOUT
+            ):
+                return False
+        firebase_store.set_value(
+            "user_status/" + user_id,
+            {
+                "last_seen": now,
+                "online_since": online_since,
+                "typing_peer_id": peer_id if typing else None,
+                "typing_seen": now if typing else None,
+            },
+        )
+        return True
     with get_conn() as conn:
         previous = conn.execute(
             "SELECT last_seen, online_since FROM user_status WHERE user_id = ?",
@@ -765,6 +1257,27 @@ def update_user_status(user_id, peer_id=None, typing=False):
 def get_user_status(user_id, peer_id):
     """Return whether the peer is online and typing in this user's open conversation."""
     now = time.time()
+    if firebase_store.enabled():
+        row = firebase_store.get("user_status/" + peer_id)
+        online = bool(row and row.get("last_seen", 0) >= now - PRESENCE_TIMEOUT)
+        typing = bool(
+            online and row.get("typing_peer_id") == user_id and row.get("typing_seen")
+            and row["typing_seen"] >= now - TYPING_TIMEOUT
+        )
+        last_seen = (
+            datetime.fromtimestamp(row["last_seen"], timezone.utc).isoformat(timespec="seconds")
+            if row else None
+        )
+        online_since = (
+            datetime.fromtimestamp(row["online_since"], timezone.utc).isoformat(timespec="seconds")
+            if online and row.get("online_since") else None
+        )
+        return {
+            "online": online,
+            "online_since": online_since,
+            "last_seen": last_seen,
+            "typing": typing,
+        }
     with get_conn() as conn:
         row = conn.execute(
             "SELECT last_seen, online_since, typing_peer_id, typing_seen FROM user_status WHERE user_id = ?",
@@ -787,12 +1300,31 @@ def get_user_status(user_id, peer_id):
 
 
 def clear_user_status(user_id):
+    if firebase_store.enabled():
+        firebase_store.delete("user_status/" + user_id)
+        return
     with get_conn() as conn:
         conn.execute("DELETE FROM user_status WHERE user_id = ?", (user_id,))
 
 
 def get_file(user_id, message_id):
     """(name, mime, bytes) of an attachment — decrypted, only for sender or receiver."""
+    if firebase_store.enabled():
+        row = firebase_store.get_message(message_id)
+        if (
+            row is None
+            or row.get("kind") != "file"
+            or user_id not in (row.get("sender_id"), row.get("receiver_id"))
+        ):
+            return None
+        if user_id == row["receiver_id"] and row.get("viewed_at") is None:
+            return None
+        encrypted = firebase_store.get_message_file(message_id)
+        return (
+            row["file_name"],
+            row["file_mime"],
+            crypto.decrypt_bytes(encrypted, row["sender_id"], row["receiver_id"]),
+        )
     with get_conn() as conn:
         row = conn.execute(
             "SELECT sender_id, receiver_id, viewed_at, file_name, file_mime, file_data "
@@ -811,6 +1343,76 @@ def get_file(user_id, message_id):
 def list_contacts(user_id, search=""):
     """List existing conversations, or search usernames to start a new one."""
     search = (search or "").strip()
+    if firebase_store.enabled():
+        conversation_map = firebase_store.get("conversations/" + user_id, {})
+        conversation_map = conversation_map if isinstance(conversation_map, dict) else {}
+        if search:
+            peer_ids = [
+                peer_id for peer_id in firebase_store.search_users(search.casefold(), 50)
+                if peer_id != user_id
+            ]
+        else:
+            peer_ids = sorted(
+                conversation_map,
+                key=lambda peer_id: (
+                    conversation_map[peer_id].get("last_activity", ""),
+                    peer_id,
+                ),
+                reverse=True,
+            )[:50]
+        result = []
+        for peer_id in peer_ids:
+            peer = get_user(peer_id)
+            if peer is None:
+                continue
+            conversation = conversation_map.get(peer_id)
+            if not search and conversation is None:
+                continue
+            status = firebase_store.get("user_status/" + peer_id, {})
+            status = status if isinstance(status, dict) else {}
+            messages = firebase_store.get_pair_messages(user_id, peer_id)
+            unread = sum(
+                1 for message in messages
+                if message["sender_id"] == peer_id
+                and message["receiver_id"] == user_id
+                and message.get("viewed_at") is None
+            )
+            latest = messages[-1] if messages else None
+            preview = ""
+            if latest and latest["kind"] == "text":
+                decrypted = crypto.decrypt_text(
+                    latest["body"], latest["sender_id"], latest["receiver_id"]
+                )
+                prefix = "You: " if latest["sender_id"] == user_id else ""
+                preview = prefix + (decrypted[:40] + "…" if len(decrypted) > 40 else decrypted)
+            elif latest and latest["kind"] == "file":
+                preview = ("You: " if latest["sender_id"] == user_id else "") + "📎 File"
+            elif latest and latest["kind"] == "sticker":
+                preview = ("You: " if latest["sender_id"] == user_id else "") + "🎭 Sticker"
+            last_seen = status.get("last_seen")
+            result.append({
+                "id": peer_id,
+                "username": peer["username"],
+                "display_name": peer["display_name"],
+                "has_avatar": bool(peer["avatar_data"]),
+                "online": bool(last_seen and last_seen >= time.time() - PRESENCE_TIMEOUT),
+                "online_since": status.get("online_since"),
+                "status_last_seen": last_seen,
+                "is_contact": conversation is not None,
+                "last_at": conversation.get("last_activity") if conversation else None,
+                "unread": unread,
+                "last_preview": preview,
+            })
+        if search:
+            result.sort(
+                key=lambda contact: (
+                    contact["last_at"] is None,
+                    contact["last_at"] or "",
+                    -contact["unread"],
+                    contact["username"].casefold(),
+                )
+            )
+        return result[:50]
     if search:
         like = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         source = "FROM users u LEFT JOIN conversations c ON c.user_id = :me AND c.peer_id = u.id "
@@ -873,6 +1475,26 @@ def list_contacts(user_id, search=""):
 
 def mark_delivered(receiver_id):
     """Called while the receiver has the app open: 'sent' becomes 'delivered'."""
+    if firebase_store.enabled():
+        references = firebase_store.get("user_messages/" + receiver_id, {})
+        changed_pairs = set()
+        if isinstance(references, dict):
+            for message_id in references:
+                message = firebase_store.get_message(message_id)
+                if (
+                    message and message.get("receiver_id") == receiver_id
+                    and message.get("status") == "sent"
+                ):
+                    firebase_store.set_value(
+                        firebase_store.message_path(
+                            message["sender_id"], message["receiver_id"], message_id
+                        ) + "/status",
+                        "delivered",
+                    )
+                    changed_pairs.add((message["sender_id"], message["receiver_id"]))
+        for sender_id, recipient_id in changed_pairs:
+            firebase_store.notify_conversation(sender_id, recipient_id)
+        return
     with get_conn() as conn:
         conn.execute(
             "UPDATE messages SET status = 'delivered' WHERE receiver_id = ? AND status = 'sent'", (receiver_id,)
@@ -886,12 +1508,27 @@ def cleanup_stale_presence():
     Called at app startup so that messages left behind when users closed the
     browser (without pressing Log out / Back) are cleaned up on the next visit.
     """
+    if firebase_store.enabled():
+        return
     with get_conn() as conn:
         _sweep(conn)
 
 
 def get_read_receipt(sender_id, receiver_id):
     """(how many of my messages were read and already deleted, time of the last one)."""
+    if firebase_store.enabled():
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
+        receipts = firebase_store.get(f"read_receipts/{sender_id}/{receiver_id}", {})
+        valid = []
+        if isinstance(receipts, dict):
+            for receipt_id, read_at in receipts.items():
+                if read_at < cutoff:
+                    firebase_store.delete(
+                        f"read_receipts/{sender_id}/{receiver_id}/{receipt_id}"
+                    )
+                else:
+                    valid.append(read_at)
+        return len(valid), max(valid) if valid else None
     with get_conn() as conn:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
         conn.execute("DELETE FROM read_receipts WHERE read_at < ?", (cutoff,))
@@ -907,6 +1544,19 @@ def set_reaction(user_id, message_id, emoji):
     """Add / change a reaction, or remove it when emoji is None. Both people can react to any message."""
     if emoji is not None and (not isinstance(emoji, str) or emoji not in ALLOWED_REACTIONS):
         return False
+    if firebase_store.enabled():
+        message = firebase_store.get_message(message_id)
+        if message is None or user_id not in (
+            message.get("sender_id"), message.get("receiver_id")
+        ):
+            return False
+        path = f"reactions/{message_id}/{user_id}"
+        if emoji is None:
+            firebase_store.delete(path)
+        else:
+            firebase_store.set_value(path, emoji)
+        firebase_store.notify_conversation(message["sender_id"], message["receiver_id"])
+        return True
     with get_conn() as conn:
         msg = conn.execute(
             "SELECT sender_id, receiver_id FROM messages WHERE id = ?", (message_id,)
@@ -928,6 +1578,17 @@ def get_reactions(message_ids):
     """{message_id: {'counts': {emoji: n}, 'by_user': {user_id: emoji}}}"""
     result = {}
     if not message_ids:
+        return result
+    if firebase_store.enabled():
+        for message_id in message_ids:
+            reactions = firebase_store.get("reactions/" + message_id, {})
+            if not isinstance(reactions, dict):
+                continue
+            entry = {"counts": {}, "by_user": {}}
+            for user_id, glyph in reactions.items():
+                entry["counts"][glyph] = entry["counts"].get(glyph, 0) + 1
+                entry["by_user"][user_id] = glyph
+            result[message_id] = entry
         return result
     marks = ",".join("?" * len(message_ids))
     with get_conn() as conn:

@@ -21,6 +21,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 
+import firebase_store
 import psycopg
 from psycopg.rows import dict_row
 
@@ -221,6 +222,8 @@ def now_iso():
 @contextmanager
 def get_conn():
     """Open a connection, commit on success, roll back on error, always close."""
+    if firebase_store.enabled():
+        raise RuntimeError("SQL connections are unavailable when Firebase Realtime Database is enabled.")
     if DATABASE_URL:
         raw_conn = _connect_postgres()
         conn = _PostgresConnection(raw_conn)
@@ -242,6 +245,10 @@ def get_conn():
 
 
 def init_db():
+    if firebase_store.enabled():
+        firebase_store.assert_configured()
+        firebase_store.init()
+        return
     if DATABASE_URL:
         statements = [
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT",
@@ -361,6 +368,28 @@ def create_user(username, password, display_name=None):
     if not password or not 8 <= len(password) <= 128:
         return False, "Password must be 8-128 characters."
     salt = os.urandom(16)
+    if firebase_store.enabled():
+        user_id = str(uuid.uuid4())
+        normalized_username = username.casefold()
+        if not firebase_store.reserve_username(normalized_username, user_id):
+            return False, "That username is already taken."
+        record = {
+                "id": user_id,
+                "username": username,
+                "username_lower": normalized_username,
+                "password_hash": _hash(password, salt).hex(),
+                "salt": salt.hex(),
+                "created_at": now_iso(),
+                "display_name": display_name,
+                "avatar_data": None,
+                "theme": "light",
+            }
+        updates = {"users/" + user_id: record}
+        for start in range(len(normalized_username)):
+            for end in range(start + 1, len(normalized_username) + 1):
+                updates[f"username_search/{normalized_username[start:end]}/{user_id}"] = True
+        firebase_store.update_values(updates)
+        return True, "Account created."
     try:
         with get_conn() as conn:
             conn.execute(
@@ -375,6 +404,16 @@ def create_user(username, password, display_name=None):
 
 def authenticate(username, password):
     """Return {'id','username'} if the password is right, otherwise None."""
+    if firebase_store.enabled():
+        username_id = firebase_store.get("username_index/" + (username or "").strip().casefold())
+        row = firebase_store.get("users/" + username_id) if username_id else None
+        if row is None:
+            _hash(password or "", b"\x00" * 16)
+            return None
+        actual = _hash(password or "", bytes.fromhex(row["salt"]))
+        if hmac.compare_digest(bytes.fromhex(row["password_hash"]), actual):
+            return {"id": row["id"], "username": row["username"]}
+        return None
     with get_conn() as conn:
         row = conn.execute(
             "SELECT * FROM users WHERE LOWER(username) = LOWER(?)",
@@ -397,6 +436,12 @@ def _token_hash(token):
 def create_session(user_id):
     token = secrets.token_urlsafe(32)
     expires = (datetime.now(timezone.utc) + timedelta(hours=SESSION_HOURS)).isoformat(timespec="seconds")
+    if firebase_store.enabled():
+        firebase_store.set_value(
+            "sessions/" + _token_hash(token),
+            {"user_id": user_id, "expires_at": expires},
+        )
+        return token
     with get_conn() as conn:
         conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now_iso(),))
         conn.execute("INSERT INTO sessions VALUES (?,?,?)", (_token_hash(token), user_id, expires))
@@ -406,6 +451,21 @@ def create_session(user_id):
 def get_session_user(token):
     if not token:
         return None
+    if firebase_store.enabled():
+        session = firebase_store.get("sessions/" + _token_hash(token))
+        if not session or session.get("expires_at", "") <= now_iso():
+            return None
+        row = firebase_store.get("users/" + session["user_id"])
+        if row is None:
+            return None
+        result = {
+            key: row.get(key)
+            for key in ("id", "username", "display_name", "avatar_data", "theme")
+        }
+        result["avatar_data"] = (
+            firebase_store.decode_blob(result["avatar_data"]) if result["avatar_data"] else None
+        )
+        return result
     with get_conn() as conn:
         row = conn.execute(
             "SELECT u.id, u.username, u.display_name, u.avatar_data, u.theme "
@@ -418,11 +478,26 @@ def get_session_user(token):
 
 def delete_session(token):
     if token:
+        if firebase_store.enabled():
+            firebase_store.delete("sessions/" + _token_hash(token))
+            return
         with get_conn() as conn:
             conn.execute("DELETE FROM sessions WHERE token_hash = ?", (_token_hash(token),))
 
 
 def get_user(user_id):
+    if firebase_store.enabled():
+        row = firebase_store.get("users/" + user_id)
+        if row is None:
+            return None
+        return {
+            "id": row["id"],
+            "username": row["username"],
+            "display_name": row.get("display_name"),
+            "avatar_data": firebase_store.decode_blob(row["avatar_data"])
+            if row.get("avatar_data") else None,
+            "theme": row.get("theme", "light"),
+        }
     with get_conn() as conn:
         row = conn.execute(
             "SELECT id, username, display_name, avatar_data, theme FROM users WHERE id = ?",
@@ -437,6 +512,9 @@ def get_profile(user_id):
 
 
 def get_conversation_theme(user_id, peer_id):
+    if firebase_store.enabled():
+        conversation = firebase_store.get(f"conversations/{user_id}/{peer_id}")
+        return (conversation or {}).get("theme_id", "classic")
     with get_conn() as conn:
         row = conn.execute(
             "SELECT theme_id FROM conversation_themes WHERE user_id = ? AND peer_id = ?",
@@ -446,6 +524,9 @@ def get_conversation_theme(user_id, peer_id):
 
 
 def set_conversation_theme(user_id, peer_id, theme_id):
+    if firebase_store.enabled():
+        firebase_store.set_value(f"conversations/{user_id}/{peer_id}/theme_id", theme_id)
+        return
     with get_conn() as conn:
         conn.execute(
             "INSERT INTO conversation_themes (user_id, peer_id, theme_id) VALUES (?,?,?) "
@@ -456,6 +537,19 @@ def set_conversation_theme(user_id, peer_id, theme_id):
 
 def update_profile(user_id, display_name=None, avatar_data=None, remove_avatar=False):
     """Update editable profile fields. Pass None to leave a field unchanged."""
+    if firebase_store.enabled():
+        values = {}
+        if display_name is not None:
+            values["display_name"] = display_name.strip()[:60] or None
+        if remove_avatar:
+            values["avatar_data"] = None
+        elif avatar_data is not None:
+            values["avatar_data"] = firebase_store.encode_blob(avatar_data)
+        if values:
+            firebase_store.update_values(
+                {"users/" + user_id + "/" + key: value for key, value in values.items()}
+            )
+        return
     fields, values = [], []
     if display_name is not None:
         display_name = display_name.strip()[:60]
@@ -474,5 +568,8 @@ def update_profile(user_id, display_name=None, avatar_data=None, remove_avatar=F
 def update_theme(user_id, theme):
     if theme not in ("light", "dark"):
         raise ValueError("Theme must be 'light' or 'dark'.")
+    if firebase_store.enabled():
+        firebase_store.set_value("users/" + user_id + "/theme", theme)
+        return
     with get_conn() as conn:
         conn.execute("UPDATE users SET theme = ? WHERE id = ?", (theme, user_id))
