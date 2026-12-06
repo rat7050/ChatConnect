@@ -15,6 +15,7 @@ import hmac
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -186,10 +187,29 @@ class _PostgresConnection:
 def _connect_postgres():
     if not DATABASE_URL:
         raise RuntimeError("DATABASE_URL is required for PostgreSQL.")
+    # Neon may return IPv6 addresses that Vercel's serverless runtime cannot
+    # route. Supplying hostaddr pins libpq to IPv4 while retaining `host` for
+    # TLS certificate verification and the PostgreSQL startup message.
+    conninfo = psycopg.conninfo.conninfo_to_dict(DATABASE_URL)
+    host = conninfo.get("host", "")
+    if host and "," not in host and not conninfo.get("hostaddr"):
+        try:
+            ipv4 = socket.getaddrinfo(
+                host,
+                conninfo.get("port") or 5432,
+                family=socket.AF_INET,
+                type=socket.SOCK_STREAM,
+            )
+            if ipv4:
+                conninfo["hostaddr"] = ipv4[0][4][0]
+        except OSError:
+            # Keep libpq's normal resolution behavior if IPv4 DNS is
+            # unavailable; this also preserves local development behavior.
+            pass
     connection = cast(
         psycopg.Connection[dict[str, Any]],
         psycopg.connect(
-            DATABASE_URL,
+            **conninfo,
             connect_timeout=10,
             prepare_threshold=None,
         ),
