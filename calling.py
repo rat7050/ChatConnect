@@ -9,9 +9,6 @@ import threading
 import time
 from collections import deque
 
-import av
-import numpy as np
-
 import firebase_store
 from database import get_conn
 
@@ -150,6 +147,9 @@ def _frame_to_array(frame, target_height):
 
 
 def make_video_callback(call_id, me, peer, quality):
+    import av
+    import numpy as np
+
     target_height = PROFILES[quality]["height"]
 
     def callback(frame):
@@ -166,6 +166,9 @@ def make_video_callback(call_id, me, peer, quality):
 
 
 def make_audio_callback(call_id, me, peer):
+    import av
+    import numpy as np
+
     def callback(frame):
         mine = frame.to_ndarray()
         RELAY.tick(call_id, me, "a")

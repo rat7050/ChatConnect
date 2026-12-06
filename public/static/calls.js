@@ -447,8 +447,8 @@
     if (!document.hidden) void pollCall();
   });
   window.setInterval(() => {
-    void pollCall();
-  }, 1500);
+    if (!document.hidden) void pollCall();
+  }, 2000);
   window.setInterval(() => {
     if (!session?.id || session.status !== "active") return;
     void api(`/api/calls/${encodeURIComponent(session.id)}/heartbeat`, { method: "POST" })

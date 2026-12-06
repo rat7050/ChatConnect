@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#00a884">
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
   <title>ChatConnect</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v=app_asset_version) }}">
 </head>
 <body class="{% if user and user.theme == 'dark' %}dark{% endif %}">
 {% if not user %}
@@ -378,7 +378,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js" defer></script>
   {% endif %}
-  <script src="{{ url_for('static', filename='calls.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='calls.js', v=app_asset_version) }}" defer></script>
   <script src="{{ url_for('static', filename='app.js', v=app_asset_version) }}" defer></script>
 {% endif %}
 {% if not user %}

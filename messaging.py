@@ -745,12 +745,34 @@ def list_stories(user_id):
         datetime.now(timezone.utc) - STORY_UPLOAD_TIMEOUT
     ).isoformat(timespec="seconds")
     if firebase_store.enabled():
-        cleanup_stories()
-        conversations = firebase_store.get("conversations/" + user_id, {})
-        stories = firebase_store.get("stories", {})
-        if not isinstance(stories, dict):
+        fetched = firebase_store.get_many(
+            ["conversations/" + user_id, "stories", "story_uploads"], {}
+        )
+        conversations = fetched.get("conversations/" + user_id, {})
+        stories = fetched.get("stories", {})
+        uploads = fetched.get("story_uploads", {})
+
+        expired_updates = {}
+        if isinstance(stories, dict):
+            for story_id, story in list(stories.items()):
+                if story.get("expires_at", "") <= now:
+                    expired_updates["stories/" + story_id] = None
+                    expired_updates["story_media/" + story_id] = None
+                    expired_updates["story_likes/" + story_id] = None
+                    stories.pop(story_id, None)
+        if isinstance(uploads, dict):
+            for upload_id, upload in uploads.items():
+                if upload.get("created_at", "") < upload_cutoff:
+                    expired_updates["story_uploads/" + upload_id] = None
+                    expired_updates["story_upload_chunks/" + upload_id] = None
+        if expired_updates:
+            firebase_store.update_values(expired_updates)
+
+        if not isinstance(stories, dict) or not stories:
             return []
-        result = []
+        visible = []
+        owner_paths = set()
+        like_paths = []
         for story_id, story in stories.items():
             owner_id = story.get("owner_id")
             if story.get("expires_at", "") <= now or (
@@ -758,17 +780,25 @@ def list_stories(user_id):
                 and not (isinstance(conversations, dict) and owner_id in conversations)
             ):
                 continue
-            owner = get_user(owner_id)
-            if owner is None:
+            visible.append((story_id, story, owner_id))
+            owner_paths.add("users/" + owner_id)
+            like_paths.append("story_likes/" + story_id)
+        if not visible:
+            return []
+        details = firebase_store.get_many(list(owner_paths) + like_paths)
+        result = []
+        for story_id, story, owner_id in visible:
+            owner = details.get("users/" + owner_id)
+            if not isinstance(owner, dict):
                 continue
-            likes = firebase_store.get("story_likes/" + story_id, {})
+            likes = details.get("story_likes/" + story_id)
             likes = likes if isinstance(likes, dict) else {}
             result.append({
                 key: story.get(key)
                 for key in ("id", "owner_id", "file_name", "file_mime", "file_size", "created_at", "expires_at")
             } | {
                 "username": owner["username"],
-                "display_name": owner["display_name"],
+                "display_name": owner.get("display_name"),
                 "likes_count": len(likes),
                 "liked_by_me": user_id in likes,
             })
@@ -955,24 +985,30 @@ def _sweep(conn):
     conn.execute("DELETE FROM reactions WHERE message_id NOT IN (SELECT id FROM messages)")
 
 
-def _firebase_delete_viewed_messages(user_a, user_b):
+def _firebase_delete_viewed_messages(user_a, user_b, messages=None):
     """Delete all viewed messages (plus attachments, reactions, and indexes) in a Firebase chat."""
-    for message in firebase_store.get_pair_messages(user_a, user_b):
-        if message.get("viewed_at") is None:
-            continue
-        firebase_store.delete_message_record(message)
+    if messages is None:
+        messages = firebase_store.get_pair_messages(user_a, user_b)
+    viewed = [message for message in messages if message.get("viewed_at") is not None]
+    if viewed:
+        firebase_store.delete_message_records(viewed)
+    return [message for message in messages if message.get("viewed_at") is None]
 
 
 def _firebase_sweep_conversation(user_a, user_b):
     now = time.time()
-    presence_a = firebase_store.get("presence/" + user_a)
-    presence_b = firebase_store.get("presence/" + user_b)
+    presences = firebase_store.get_many(["presence/" + user_a, "presence/" + user_b])
+    presence_a = presences.get("presence/" + user_a)
+    presence_b = presences.get("presence/" + user_b)
+    stale_updates = {}
     if presence_a and presence_a.get("last_seen", 0) < now - PRESENCE_TIMEOUT:
-        firebase_store.delete("presence/" + user_a)
+        stale_updates["presence/" + user_a] = None
         presence_a = None
     if presence_b and presence_b.get("last_seen", 0) < now - PRESENCE_TIMEOUT:
-        firebase_store.delete("presence/" + user_b)
+        stale_updates["presence/" + user_b] = None
         presence_b = None
+    if stale_updates:
+        firebase_store.update_values(stale_updates)
     if (
         presence_a and presence_a.get("peer_id") == user_b
         or presence_b and presence_b.get("peer_id") == user_a
@@ -998,30 +1034,36 @@ def open_conversation(user_id, peer_id):
     all stored messages between the two users (files are NOT included here, see get_file).
     """
     if firebase_store.enabled():
-        if get_user(peer_id) is None:
+        pair_messages_path = "messages/" + firebase_store.pair_key(user_id, peer_id)
+        conversation_path = f"conversations/{user_id}/{peer_id}"
+        peer_path = "users/" + peer_id
+        fetched = firebase_store.get_many([peer_path, conversation_path, pair_messages_path])
+        if fetched.get(peer_path) is None:
             return []
         timestamp = now_iso()
-        firebase_store.ensure_conversation(user_id, peer_id, timestamp)
-        firebase_store.set_value(
-            "presence/" + user_id,
-            {"peer_id": peer_id, "last_seen": time.time()},
-        )
-        rows = firebase_store.get_pair_messages(user_id, peer_id)
+        if fetched.get(conversation_path) is None:
+            firebase_store.ensure_conversation(user_id, peer_id, timestamp)
+        rows = firebase_store.decode_pair_messages(fetched.get(pair_messages_path) or {})
         read_at = now_iso()
+        updates = {
+            "presence/" + user_id: {"peer_id": peer_id, "last_seen": time.time()},
+        }
+        changed = False
         for row in rows:
             if (
                 row["receiver_id"] == user_id
                 and row["sender_id"] == peer_id
                 and row.get("viewed_at") is None
             ):
-                firebase_store.update_message_record(
-                    user_id,
-                    peer_id,
-                    row["id"],
-                    {"viewed_at": read_at, "status": "delivered"},
-                )
-        _firebase_sweep_conversation(user_id, peer_id)
-        rows = firebase_store.get_pair_messages(user_id, peer_id)
+                msg_path = firebase_store.message_path(user_id, peer_id, row["id"])
+                updates[msg_path + "/viewed_at"] = read_at
+                updates[msg_path + "/status"] = "delivered"
+                row["viewed_at"] = read_at
+                row["status"] = "delivered"
+                changed = True
+        firebase_store.update_values(updates)
+        if changed:
+            firebase_store.notify_conversation(user_id, peer_id)
         messages_by_id = {row["id"]: row for row in rows}
         result = []
         edit_cutoff = (
@@ -1155,22 +1197,33 @@ def leave_chat(user_id, peer_id):
 def leave_all_chats(user_id):
     """Remove this user's presence and delete their viewed messages from all chats."""
     if firebase_store.enabled():
-        presence = firebase_store.get("presence/" + user_id)
-        firebase_store.delete("presence/" + user_id)
-        status = firebase_store.get("user_status/" + user_id)
+        fetched = firebase_store.get_many(
+            ["presence/" + user_id, "user_status/" + user_id, "conversations/" + user_id]
+        )
+        presence = fetched.get("presence/" + user_id)
+        status = fetched.get("user_status/" + user_id)
+        conversation_map = fetched.get("conversations/" + user_id)
+        updates = {"presence/" + user_id: None}
         if status:
-            firebase_store.update_values({
-                f"user_status/{user_id}/typing_peer_id": None,
-                f"user_status/{user_id}/typing_seen": None,
-            })
+            updates[f"user_status/{user_id}/typing_peer_id"] = None
+            updates[f"user_status/{user_id}/typing_seen"] = None
+        firebase_store.update_values(updates)
+
         peer_ids = set()
-        if presence and presence.get("peer_id"):
+        if isinstance(presence, dict) and presence.get("peer_id"):
             peer_ids.add(presence["peer_id"])
-        conversation_map = firebase_store.get("conversations/" + user_id, {})
         if isinstance(conversation_map, dict):
             peer_ids.update(conversation_map.keys())
-        for peer_id in peer_ids:
-            _firebase_delete_viewed_messages(user_id, peer_id)
+        if peer_ids:
+            msg_paths = ["messages/" + firebase_store.pair_key(user_id, peer_id) for peer_id in peer_ids]
+            all_pair_msgs = firebase_store.get_many(msg_paths, {})
+            to_delete = []
+            for path in msg_paths:
+                for message in firebase_store.decode_pair_messages(all_pair_msgs.get(path) or {}):
+                    if message.get("viewed_at") is not None:
+                        to_delete.append(message)
+            if to_delete:
+                firebase_store.delete_message_records(to_delete)
         return
     with get_conn() as conn:
         conn.execute("DELETE FROM presence WHERE user_id = ?", (user_id,))
@@ -1342,12 +1395,20 @@ def get_file(user_id, message_id):
 
 
 # ---------------------------------------------------------------- chat list
-def list_contacts(user_id, search=""):
+def list_contacts(user_id, search="", deliver=False):
     """List existing conversations, or search usernames to start a new one."""
     search = (search or "").strip()
     if firebase_store.enabled():
-        conversation_map = firebase_store.get("conversations/" + user_id, {})
+        base = firebase_store.get_many(["conversations/" + user_id, "presence/" + user_id])
+        conversation_map = base.get("conversations/" + user_id)
         conversation_map = conversation_map if isinstance(conversation_map, dict) else {}
+        my_presence = base.get("presence/" + user_id)
+        now = time.time()
+        batch_updates = {}
+        if isinstance(my_presence, dict) and my_presence.get("last_seen", 0) < now - PRESENCE_TIMEOUT:
+            batch_updates["presence/" + user_id] = None
+            my_presence = None
+
         if search:
             peer_ids = [
                 peer_id for peer_id in firebase_store.search_users(search.casefold(), 50)
@@ -1362,19 +1423,80 @@ def list_contacts(user_id, search=""):
                 ),
                 reverse=True,
             )[:50]
+
+        fetch_paths = []
+        for peer_id in peer_ids:
+            fetch_paths.append("users/" + peer_id)
+            fetch_paths.append("user_status/" + peer_id)
+            fetch_paths.append("messages/" + firebase_store.pair_key(user_id, peer_id))
+            if peer_id in conversation_map:
+                fetch_paths.append("presence/" + peer_id)
+        if deliver and search:
+            for peer_id in conversation_map:
+                fetch_paths.append("messages/" + firebase_store.pair_key(user_id, peer_id))
+
+        details = firebase_store.get_many(fetch_paths)
+        to_delete = []
+        delivered_pairs = set()
+
+        if deliver and search:
+            for peer_id in conversation_map:
+                if peer_id in peer_ids:
+                    continue
+                pair_msgs = firebase_store.decode_pair_messages(
+                    details.get("messages/" + firebase_store.pair_key(user_id, peer_id)) or {}
+                )
+                for message in pair_msgs:
+                    if message.get("receiver_id") == user_id and message.get("status") == "sent":
+                        batch_updates[
+                            firebase_store.message_path(
+                                message["sender_id"], message["receiver_id"], message["id"]
+                            ) + "/status"
+                        ] = "delivered"
+                        delivered_pairs.add((message["sender_id"], message["receiver_id"]))
+
         result = []
         for peer_id in peer_ids:
-            peer = get_user(peer_id)
-            if peer is None:
+            peer = details.get("users/" + peer_id)
+            if not isinstance(peer, dict):
                 continue
             conversation = conversation_map.get(peer_id)
             if not search and conversation is None:
                 continue
-            status = firebase_store.get("user_status/" + peer_id, {})
+            status = details.get("user_status/" + peer_id)
             status = status if isinstance(status, dict) else {}
+            messages = firebase_store.decode_pair_messages(
+                details.get("messages/" + firebase_store.pair_key(user_id, peer_id)) or {}
+            )
             if conversation is not None:
-                _firebase_sweep_conversation(user_id, peer_id)
-            messages = firebase_store.get_pair_messages(user_id, peer_id)
+                peer_presence = details.get("presence/" + peer_id)
+                if isinstance(peer_presence, dict) and peer_presence.get("last_seen", 0) < now - PRESENCE_TIMEOUT:
+                    batch_updates["presence/" + peer_id] = None
+                    peer_presence = None
+                either_open = (
+                    (isinstance(my_presence, dict) and my_presence.get("peer_id") == peer_id)
+                    or (isinstance(peer_presence, dict) and peer_presence.get("peer_id") == user_id)
+                )
+                if not either_open:
+                    kept = []
+                    for message in messages:
+                        if message.get("viewed_at") is not None:
+                            to_delete.append(message)
+                        else:
+                            kept.append(message)
+                    messages = kept
+
+            if deliver:
+                for message in messages:
+                    if message.get("receiver_id") == user_id and message.get("status") == "sent":
+                        batch_updates[
+                            firebase_store.message_path(
+                                message["sender_id"], message["receiver_id"], message["id"]
+                            ) + "/status"
+                        ] = "delivered"
+                        message["status"] = "delivered"
+                        delivered_pairs.add((message["sender_id"], message["receiver_id"]))
+
             unread = sum(
                 1 for message in messages
                 if message["sender_id"] == peer_id
@@ -1397,9 +1519,9 @@ def list_contacts(user_id, search=""):
             result.append({
                 "id": peer_id,
                 "username": peer["username"],
-                "display_name": peer["display_name"],
-                "has_avatar": bool(peer["avatar_data"]),
-                "online": bool(last_seen and last_seen >= time.time() - PRESENCE_TIMEOUT),
+                "display_name": peer.get("display_name"),
+                "has_avatar": bool(peer.get("avatar_data")),
+                "online": bool(last_seen and last_seen >= now - PRESENCE_TIMEOUT),
                 "online_since": status.get("online_since"),
                 "status_last_seen": last_seen,
                 "is_contact": conversation is not None,
@@ -1407,6 +1529,14 @@ def list_contacts(user_id, search=""):
                 "unread": unread,
                 "last_preview": preview,
             })
+
+        if batch_updates:
+            firebase_store.update_values(batch_updates)
+        if to_delete:
+            firebase_store.delete_message_records(to_delete)
+        for sender_id, recipient_id in delivered_pairs:
+            firebase_store.notify_conversation(sender_id, recipient_id)
+
         if search:
             result.sort(
                 key=lambda contact: (
@@ -1428,6 +1558,11 @@ def list_contacts(user_id, search=""):
         params = {"me": user_id}
 
     with get_conn() as conn:
+        if deliver:
+            conn.execute(
+                "UPDATE messages SET status = 'delivered' WHERE receiver_id = ? AND status = 'sent'",
+                (user_id,),
+            )
         _sweep(conn)
         rows = conn.execute(
             "SELECT u.id, u.username, u.display_name, u.avatar_data IS NOT NULL AS has_avatar, "
@@ -1480,22 +1615,27 @@ def list_contacts(user_id, search=""):
 def mark_delivered(receiver_id):
     """Called while the receiver has the app open: 'sent' becomes 'delivered'."""
     if firebase_store.enabled():
-        references = firebase_store.get("user_messages/" + receiver_id, {})
+        conversation_map = firebase_store.get("conversations/" + receiver_id, {})
+        if not isinstance(conversation_map, dict) or not conversation_map:
+            return
+        msg_paths = [
+            "messages/" + firebase_store.pair_key(receiver_id, peer_id)
+            for peer_id in conversation_map
+        ]
+        all_pair_msgs = firebase_store.get_many(msg_paths, {})
+        updates = {}
         changed_pairs = set()
-        if isinstance(references, dict):
-            for message_id in references:
-                message = firebase_store.get_message(message_id)
-                if (
-                    message and message.get("receiver_id") == receiver_id
-                    and message.get("status") == "sent"
-                ):
-                    firebase_store.set_value(
+        for path in msg_paths:
+            for message in firebase_store.decode_pair_messages(all_pair_msgs.get(path) or {}):
+                if message.get("receiver_id") == receiver_id and message.get("status") == "sent":
+                    updates[
                         firebase_store.message_path(
-                            message["sender_id"], message["receiver_id"], message_id
-                        ) + "/status",
-                        "delivered",
-                    )
+                            message["sender_id"], message["receiver_id"], message["id"]
+                        ) + "/status"
+                    ] = "delivered"
                     changed_pairs.add((message["sender_id"], message["receiver_id"]))
+        if updates:
+            firebase_store.update_values(updates)
         for sender_id, recipient_id in changed_pairs:
             firebase_store.notify_conversation(sender_id, recipient_id)
         return
@@ -1584,8 +1724,11 @@ def get_reactions(message_ids):
     if not message_ids:
         return result
     if firebase_store.enabled():
+        reaction_map = firebase_store.get_many(
+            ["reactions/" + message_id for message_id in message_ids], {}
+        )
         for message_id in message_ids:
-            reactions = firebase_store.get("reactions/" + message_id, {})
+            reactions = reaction_map.get("reactions/" + message_id)
             if not isinstance(reactions, dict):
                 continue
             entry = {"counts": {}, "by_user": {}}

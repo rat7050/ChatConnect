@@ -2,6 +2,7 @@
 
 import base64
 import binascii
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import threading
@@ -115,6 +116,19 @@ def _reference(path=""):
 def get(path, default=None):
     value = _reference(path).get()
     return default if value is None else value
+
+
+def get_many(paths, default=None):
+    """Fetch multiple Firebase paths concurrently, returning a {path: value} mapping."""
+    unique_paths = list(dict.fromkeys(paths))
+    if not unique_paths:
+        return {}
+    if len(unique_paths) == 1:
+        path = unique_paths[0]
+        return {path: get(path, default)}
+    with ThreadPoolExecutor(max_workers=min(8, len(unique_paths))) as executor:
+        futures = {path: executor.submit(get, path, default) for path in unique_paths}
+        return {path: future.result() for path, future in futures.items()}
 
 
 def set_value(path, value):
@@ -240,8 +254,7 @@ def get_message(message_id):
     return get(f"messages/{conversation_id}/{message_id}")
 
 
-def get_pair_messages(user_a, user_b):
-    messages = get("messages/" + pair_key(user_a, user_b), {})
+def decode_pair_messages(messages):
     if not isinstance(messages, dict):
         return []
     result = []
@@ -254,6 +267,10 @@ def get_pair_messages(user_a, user_b):
             row["body"] = decode_blob(row.get("body"))
         result.append(row)
     return sorted(result, key=lambda row: (row.get("created_at", ""), row["id"]))
+
+
+def get_pair_messages(user_a, user_b):
+    return decode_pair_messages(get("messages/" + pair_key(user_a, user_b), {}))
 
 
 def insert_message(row):
@@ -320,7 +337,7 @@ def update_message_record(user_a, user_b, message_id, values):
     notify_conversation(user_a, user_b)
 
 
-def delete_message_record(message):
+def _delete_message_updates(message):
     message_id = message["id"]
     sender_id = message["sender_id"]
     receiver_id = message["receiver_id"]
@@ -335,8 +352,25 @@ def delete_message_record(message):
     client_message_id = message.get("client_message_id")
     if client_message_id:
         updates[f"client_message_index/{sender_id}/{client_message_id}"] = None
+    return updates
+
+
+def delete_message_records(messages):
+    """Batch-delete multiple Firebase message records and notify affected conversations."""
+    if not messages:
+        return
+    updates = {}
+    pairs = set()
+    for message in messages:
+        updates.update(_delete_message_updates(message))
+        pairs.add((message["sender_id"], message["receiver_id"]))
     update_values(updates)
-    notify_conversation(sender_id, receiver_id)
+    for sender_id, receiver_id in pairs:
+        notify_conversation(sender_id, receiver_id)
+
+
+def delete_message_record(message):
+    delete_message_records([message])
 
 
 def get_message_file(message_id):

@@ -1,5 +1,6 @@
 import copy
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -16,17 +17,19 @@ class _MemoryFirebaseTree:
 
     def __init__(self):
         self.root = {}
+        self._lock = threading.RLock()
 
     def _split(self, path):
         return [part for part in (path or "").strip("/").split("/") if part]
 
     def get(self, path, default=None):
-        node = self.root
-        for part in self._split(path):
-            if not isinstance(node, dict) or part not in node:
-                return copy.deepcopy(default)
-            node = node[part]
-        return copy.deepcopy(default) if node is None else copy.deepcopy(node)
+        with self._lock:
+            node = self.root
+            for part in self._split(path):
+                if not isinstance(node, dict) or part not in node:
+                    return copy.deepcopy(default)
+                node = node[part]
+            return copy.deepcopy(default) if node is None else copy.deepcopy(node)
 
     def set_value(self, path, value):
         parts = self._split(path)
@@ -186,6 +189,40 @@ class ViewedMessageCleanupTests(unittest.TestCase):
             self.assertEqual(contacts[0]["last_preview"], "")
             pair = firebase_store.pair_key(u1, u2)
             self.assertEqual(tree.get(f"messages/{pair}", {}), {})
+
+    def test_firebase_contacts_deliver_reactions_and_leave_all_chats(self):
+        tree = _MemoryFirebaseTree()
+        with (
+            mock.patch.object(firebase_store, "enabled", return_value=True),
+            mock.patch.object(firebase_store, "get", side_effect=tree.get),
+            mock.patch.object(firebase_store, "set_value", side_effect=tree.set_value),
+            mock.patch.object(firebase_store, "update_values", side_effect=tree.update_values),
+            mock.patch.object(firebase_store, "delete", side_effect=tree.delete),
+            mock.patch.object(firebase_store, "transaction", side_effect=tree.transaction),
+        ):
+            db.create_user("fb_d1", "correct-horse-battery")
+            db.create_user("fb_d2", "correct-horse-battery")
+            u1 = db.authenticate("fb_d1", "correct-horse-battery")["id"]
+            u2 = db.authenticate("fb_d2", "correct-horse-battery")["id"]
+
+            self.assertEqual(messaging.send_message(u1, u2, "Ping"), (True, ""))
+            contacts = messaging.list_contacts(u2, deliver=True)
+            self.assertEqual(len(contacts), 1)
+            self.assertEqual(contacts[0]["unread"], 1)
+
+            msgs = messaging.open_conversation(u2, u1)
+            self.assertEqual(len(msgs), 1)
+            self.assertEqual(msgs[0]["status"], "delivered")
+            self.assertIsNotNone(msgs[0]["viewed_at"])
+
+            self.assertTrue(messaging.set_reaction(u2, msgs[0]["id"], "👍"))
+            reactions = messaging.get_reactions([msgs[0]["id"]])
+            self.assertEqual(reactions[msgs[0]["id"]]["counts"], {"👍": 1})
+
+            messaging.leave_all_chats(u2)
+            pair = firebase_store.pair_key(u1, u2)
+            self.assertEqual(tree.get(f"messages/{pair}", {}), {})
+            self.assertEqual(tree.get("reactions", {}), {})
 
 
 if __name__ == "__main__":

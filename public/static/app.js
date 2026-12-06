@@ -65,6 +65,8 @@
   let typingTimer;
   let presenceHeartbeatBusy = false;
   let lastPresenceHeartbeatError = "";
+  let contactsPolling = false;
+  let contactsReloadQueued = false;
   let peerStatusPolling = false;
   let lastPeerStatusError = "";
   let firebaseAuthPromise = null;
@@ -481,7 +483,13 @@
     }).join("");
   }
 
-  async function loadContacts() {
+  async function loadContacts(options) {
+    const background = Boolean(options && options.background);
+    if (contactsPolling) {
+      if (!background) contactsReloadQueued = true;
+      return;
+    }
+    contactsPolling = true;
     try {
       const params = new URLSearchParams();
       if (search.value.trim()) params.set("q", search.value.trim());
@@ -489,6 +497,12 @@
       renderContacts();
     } catch (error) {
       toast(error.message);
+    } finally {
+      contactsPolling = false;
+      if (contactsReloadQueued) {
+        contactsReloadQueued = false;
+        void loadContacts();
+      }
     }
   }
 
@@ -1723,7 +1737,16 @@
     }).catch(() => {});
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) stopTyping();
+    if (document.hidden) {
+      stopTyping();
+      return;
+    }
+    void sendPresenceHeartbeat();
+    void loadContacts();
+    if (activePeer) {
+      void refreshConversation();
+      void refreshPeerStatus();
+    }
   });
 
   buildEmojiPanel();
@@ -1731,17 +1754,17 @@
   loadContacts();
   void sendPresenceHeartbeat();
   window.setInterval(() => {
-    void sendPresenceHeartbeat();
+    if (!document.hidden) void sendPresenceHeartbeat();
   }, 10000);
   window.setInterval(() => {
-    if (activePeer && (!firebaseConnected || !conversationEventRef)) {
+    if (!document.hidden && activePeer && (!firebaseConnected || !conversationEventRef)) {
       void refreshConversation();
     }
   }, 1500);
   window.setInterval(() => {
-    void loadContacts();
-  }, 1500);
+    if (!document.hidden) void loadContacts({ background: true });
+  }, 3000);
   window.setInterval(() => {
-    if (activePeer) void refreshPeerStatus();
-  }, 1500);
+    if (!document.hidden && activePeer) void refreshPeerStatus();
+  }, 3000);
 })();
