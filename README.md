@@ -59,12 +59,9 @@ Never commit real credentials. TURN settings are passed to authenticated browser
 
 Import this repository into Vercel and deploy with the default Python/Flask settings. Vercel detects the Flask app in `app.py`; static assets are in `public/static`.
 
-Vercel requires a persistent database and `CHATCONNECT_ENCRYPTION_KEY`. The app supports either PostgreSQL (`DATABASE_URL`) or Firebase Realtime Database (`FIREBASE_DATABASE_URL`). If both database URLs are set, Firebase is selected. When Firebase is not configured, PostgreSQL stores accounts, sessions, conversations, messages, stories, and call signaling; realtime browser updates fall back to polling.
+Vercel requires Firebase Realtime Database (`FIREBASE_DATABASE_URL`) and `CHATCONNECT_ENCRYPTION_KEY`. The app requires Firebase on Vercel; PostgreSQL remains available for non-Vercel deployments that set `DATABASE_URL`.
 
-Choose one database setup:
-
-- **Neon/PostgreSQL:** connect a Neon database and add its connection string as `DATABASE_URL` in the Vercel environment. Do not set `FIREBASE_DATABASE_URL` if you want PostgreSQL selected.
-- **Firebase:** create a Firebase project and Realtime Database, and deploy `database.rules.json` to it. Add `FIREBASE_DATABASE_URL`, `FIREBASE_PROJECT_ID`, and the complete service account JSON as `FIREBASE_SERVICE_ACCOUNT_JSON`. Register a Firebase web app and add `FIREBASE_WEB_API_KEY` and `FIREBASE_APP_ID`; `FIREBASE_AUTH_DOMAIN` is optional and defaults to `<project-id>.firebaseapp.com`.
+Create a Firebase project and Realtime Database, and deploy `database.rules.json` to it. Add `FIREBASE_DATABASE_URL`, `FIREBASE_PROJECT_ID`, and the complete service account JSON as `FIREBASE_SERVICE_ACCOUNT_JSON`. Register a Firebase web app and add `FIREBASE_WEB_API_KEY` and `FIREBASE_APP_ID`; `FIREBASE_AUTH_DOMAIN` is optional and defaults to `<project-id>.firebaseapp.com`.
 
 Add `CHATCONNECT_ENCRYPTION_KEY` as a Vercel secret containing exactly 64 hexadecimal characters. Generate one with `python -c "import secrets; print(secrets.token_hex(32))"`. Set the variables in the environment used by the deployment (Production, Preview, or Development), then redeploy. Keep the encryption key backed up and unchanged; encrypted messages and files cannot be decrypted with a different key. Passwords remain scrypt-hashed.
 
