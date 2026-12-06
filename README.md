@@ -55,12 +55,19 @@ Never commit real credentials. TURN settings are passed to authenticated browser
 - Use a reverse proxy for TLS and set `HOST=0.0.0.0` plus the platform-provided `PORT`.
 - Browser calls use the persistent database for signaling. Configure TURN credentials in Vercel for reliable calls across restrictive networks.
 
-### Vercel with Neon
+### Vercel deployment
 
-Import this repository into Vercel and deploy with the default Python/Flask settings; Vercel detects `app.py` and reads dependencies from `requirements.txt`. Static assets are in `public/static` so Vercel can serve them directly.
+Import this repository into Vercel and deploy with the default Python/Flask settings. Vercel detects the Flask app in `app.py`; static assets are in `public/static`.
 
-Connect a Neon Postgres database to the Vercel project and make sure it provides `DATABASE_URL` in the Production environment. Add `CHATCONNECT_ENCRYPTION_KEY` as a Vercel secret containing exactly 64 hexadecimal characters (generate one with `python -c "import secrets; print(secrets.token_hex(32))"`). The app refuses to start on Vercel without both settings rather than silently using temporary storage. The database stores accounts, sessions, conversations, and messages; passwords remain scrypt-hashed. Keep the encryption key backed up and unchanged or encrypted messages and files cannot be decrypted.
+Vercel requires a persistent database and `CHATCONNECT_ENCRYPTION_KEY`. The app supports either PostgreSQL (`DATABASE_URL`) or Firebase Realtime Database (`FIREBASE_DATABASE_URL`). If both database URLs are set, Firebase is selected. When Firebase is not configured, PostgreSQL stores accounts, sessions, conversations, messages, stories, and call signaling; realtime browser updates fall back to polling.
+
+Choose one database setup:
+
+- **Neon/PostgreSQL:** connect a Neon database and add its connection string as `DATABASE_URL` in the Vercel environment. Do not set `FIREBASE_DATABASE_URL` if you want PostgreSQL selected.
+- **Firebase:** create a Firebase project and Realtime Database, and deploy `database.rules.json` to it. Add `FIREBASE_DATABASE_URL`, `FIREBASE_PROJECT_ID`, and the complete service account JSON as `FIREBASE_SERVICE_ACCOUNT_JSON`. Register a Firebase web app and add `FIREBASE_WEB_API_KEY` and `FIREBASE_APP_ID`; `FIREBASE_AUTH_DOMAIN` is optional and defaults to `<project-id>.firebaseapp.com`.
+
+Add `CHATCONNECT_ENCRYPTION_KEY` as a Vercel secret containing exactly 64 hexadecimal characters. Generate one with `python -c "import secrets; print(secrets.token_hex(32))"`. Set the variables in the environment used by the deployment (Production, Preview, or Development), then redeploy. Keep the encryption key backed up and unchanged; encrypted messages and files cannot be decrypted with a different key. Passwords remain scrypt-hashed.
 
 Vercel runs the configured daily story cleanup job. Expired stories are excluded and purged whenever the story list or media is requested; the scheduled cleanup also removes expired media when nobody opens the app.
 
-The existing local SQLite database is not imported automatically. Existing local accounts and data will not appear in Neon unless they are deliberately migrated. Vercel's request-body limits may also be lower than the app's 50 MB attachment limit.
+The existing local SQLite database is not imported automatically. Existing local accounts and data will not appear in the selected Vercel database unless they are deliberately migrated. Vercel's request-body limits may also be lower than the app's 50 MB attachment limit.

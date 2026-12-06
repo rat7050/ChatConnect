@@ -6,8 +6,10 @@ import os
 
 # Vercel deployments require persistent database and encryption-key settings.
 if os.environ.get("VERCEL"):
-    if not os.environ.get("FIREBASE_DATABASE_URL"):
-        raise RuntimeError("Set FIREBASE_DATABASE_URL before deploying to Vercel.")
+    if not os.environ.get("FIREBASE_DATABASE_URL") and not os.environ.get("DATABASE_URL"):
+        raise RuntimeError(
+            "Set FIREBASE_DATABASE_URL (Firebase) or DATABASE_URL (PostgreSQL) before deploying to Vercel."
+        )
     if not os.environ.get("CHATCONNECT_ENCRYPTION_KEY"):
         raise RuntimeError("Set CHATCONNECT_ENCRYPTION_KEY before deploying to Vercel.")
 
