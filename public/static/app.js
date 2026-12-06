@@ -1063,6 +1063,7 @@
   async function openChat(peer) {
     if (activePeer?.id === peer.id) return;
     closeContactInfo();
+    stopConversationListener();
     if (activePeer) {
       const previousId = activePeer.id;
       stopTyping(previousId);
@@ -1106,6 +1107,7 @@
   }
 
   function closeChat() {
+    conversationRefreshVersion += 1;
     closeContactInfo();
     stopConversationListener();
     if (activePeer) {

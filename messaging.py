@@ -955,6 +955,14 @@ def _sweep(conn):
     conn.execute("DELETE FROM reactions WHERE message_id NOT IN (SELECT id FROM messages)")
 
 
+def _firebase_delete_viewed_messages(user_a, user_b):
+    """Delete all viewed messages (plus attachments, reactions, and indexes) in a Firebase chat."""
+    for message in firebase_store.get_pair_messages(user_a, user_b):
+        if message.get("viewed_at") is None:
+            continue
+        firebase_store.delete_message_record(message)
+
+
 def _firebase_sweep_conversation(user_a, user_b):
     now = time.time()
     presence_a = firebase_store.get("presence/" + user_a)
@@ -970,15 +978,7 @@ def _firebase_sweep_conversation(user_a, user_b):
         or presence_b and presence_b.get("peer_id") == user_a
     ):
         return
-    for message in firebase_store.get_pair_messages(user_a, user_b):
-        if message.get("viewed_at") is None:
-            continue
-        message_id = message["id"]
-        firebase_store.set_value(
-            f"read_receipts/{message['sender_id']}/{message['receiver_id']}/{message_id}",
-            message["viewed_at"],
-        )
-        firebase_store.delete_message_record(message)
+    _firebase_delete_viewed_messages(user_a, user_b)
 
 
 def _delete_viewed_messages(conn, condition, parameters):
@@ -1008,7 +1008,6 @@ def open_conversation(user_id, peer_id):
         )
         rows = firebase_store.get_pair_messages(user_id, peer_id)
         read_at = now_iso()
-        changed = False
         for row in rows:
             if (
                 row["receiver_id"] == user_id
@@ -1021,9 +1020,6 @@ def open_conversation(user_id, peer_id):
                     row["id"],
                     {"viewed_at": read_at, "status": "delivered"},
                 )
-                changed = True
-        if changed:
-            firebase_store.notify_conversation(user_id, peer_id)
         _firebase_sweep_conversation(user_id, peer_id)
         rows = firebase_store.get_pair_messages(user_id, peer_id)
         messages_by_id = {row["id"]: row for row in rows}
@@ -1139,7 +1135,7 @@ def leave_chat(user_id, peer_id):
                 f"user_status/{user_id}/typing_peer_id": None,
                 f"user_status/{user_id}/typing_seen": None,
             })
-        _firebase_sweep_conversation(user_id, peer_id)
+        _firebase_delete_viewed_messages(user_id, peer_id)
         return
     with get_conn() as conn:
         conn.execute("DELETE FROM presence WHERE user_id = ? AND peer_id = ?", (user_id, peer_id))
@@ -1167,8 +1163,14 @@ def leave_all_chats(user_id):
                 f"user_status/{user_id}/typing_peer_id": None,
                 f"user_status/{user_id}/typing_seen": None,
             })
+        peer_ids = set()
         if presence and presence.get("peer_id"):
-            _firebase_sweep_conversation(user_id, presence["peer_id"])
+            peer_ids.add(presence["peer_id"])
+        conversation_map = firebase_store.get("conversations/" + user_id, {})
+        if isinstance(conversation_map, dict):
+            peer_ids.update(conversation_map.keys())
+        for peer_id in peer_ids:
+            _firebase_delete_viewed_messages(user_id, peer_id)
         return
     with get_conn() as conn:
         conn.execute("DELETE FROM presence WHERE user_id = ?", (user_id,))
@@ -1370,6 +1372,8 @@ def list_contacts(user_id, search=""):
                 continue
             status = firebase_store.get("user_status/" + peer_id, {})
             status = status if isinstance(status, dict) else {}
+            if conversation is not None:
+                _firebase_sweep_conversation(user_id, peer_id)
             messages = firebase_store.get_pair_messages(user_id, peer_id)
             unread = sum(
                 1 for message in messages
